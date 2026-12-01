@@ -270,6 +270,21 @@ public class AffindaService : IAffindaService
         //   2. IT / software skills are removed (blue-collar portal).
         var cvText = JobPortal.Services.AI.CvSkillMatcher.NormalizeText(d?.RawText);
 
+        // If Affinda did not return the full CV text, rebuild what we can from
+        // the CV's own parsed sections. We never fall back to "accept every
+        // skill" because that is exactly how AI-inferred skills leak in.
+        if (string.IsNullOrWhiteSpace(cvText))
+        {
+            var parts = new List<string?> { d?.Summary?.Parsed };
+            foreach (var w in d?.WorkExperience ?? new())
+            {
+                parts.Add(w.Parsed?.WorkExperienceJobTitle?.Parsed);
+                parts.Add(w.Parsed?.WorkExperienceDescription?.Parsed);
+            }
+            cvText = JobPortal.Services.AI.CvSkillMatcher.NormalizeText(
+                string.Join(" \n ", parts.Where(x => !string.IsNullOrWhiteSpace(x))));
+        }
+
         var allParsedSkills =
             (d?.Skill ?? new())
                 .Where(s => !string.IsNullOrWhiteSpace(s.Parsed?.Name))
@@ -279,6 +294,7 @@ public class AffindaService : IAffindaService
 
         var skills =
             allParsedSkills
+                .Where(_ => cvText.Length > 0) // no CV text to verify against -> keep none
                 .Where(name => JobPortal.Services.AI.CvSkillMatcher.AppearsInCv(name, cvText))
                 .Where(name => !JobPortal.Services.AI.BlueCollarSkillFilter.IsItSkill(name))
                 .ToList();

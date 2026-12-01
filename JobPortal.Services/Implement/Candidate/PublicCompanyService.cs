@@ -1414,9 +1414,18 @@ public class PublicCompanyService : IPublicCompanyService
             (x.Status == VerificationDocumentStatus.Pending ||
              x.Status == VerificationDocumentStatus.Resubmission));
 
+    // A live (non-deleted) document the admin rejected.
+    private static bool IsLicenceRejected(List<LicenceDocumentInfo> docs, string code) =>
+        docs.Any(x =>
+            x.Code == code &&
+            !x.IsDeleted &&
+            x.Status == VerificationDocumentStatus.Rejected);
+
+    // Mirrors the admin's decision: Verified / Pending / Rejected.
     private static string StatusFor(List<LicenceDocumentInfo> docs, string code, DateOnly today) =>
         IsLicenceApproved(docs, code, today) ? "Verified"
         : IsLicencePending(docs, code) ? "Pending"
+        : IsLicenceRejected(docs, code) ? "Rejected"
         : "Not Available";
 
     private static List<CompanyLicenceDto> BuildLicences(
@@ -1447,6 +1456,7 @@ public class PublicCompanyService : IPublicCompanyService
                 var status =
                     rpsl == "Verified" || reg == "Verified" ? "Verified"
                     : rpsl == "Pending" || reg == "Pending" ? "Pending"
+                    : rpsl == "Rejected" || reg == "Rejected" ? "Rejected"
                     : "Not Available";
 
                 result.Add(new CompanyLicenceDto
@@ -1543,6 +1553,51 @@ public class PublicCompanyService : IPublicCompanyService
                 company.Country);
 
             var licences = BuildLicences(licenceRule, licenceDocuments, DateOnly.FromDateTime(DateTime.UtcNow));
+
+            // "GST Registration: Verified" on the candidate side must follow
+            // the ADMIN's decision on the uploaded GST Certificate, not the
+            // GstRegistered checkbox ticked at sign-up (that flag only says
+            // the company claims to have a GST number, so it showed
+            // "Not Verified" even after the admin verified the document).
+            // GST never expires, so expiry is ignored. A replaced file that
+            // is awaiting re-review keeps showing Verified (same rule as the
+            // licence documents above).
+            static bool IsGstDocument(string? code, string? name)
+            {
+                static string Norm(string? v) => new string(
+                    (v ?? string.Empty).Trim().ToUpperInvariant()
+                        .Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray()).Trim('_');
+
+                var c = Norm(code);
+                var n = Norm(name);
+                return c == "GST" || c == "GST_CERTIFICATE" ||
+                       n == "GST" || n == "GST_CERTIFICATE" ||
+                       n == "GST_REGISTRATION_CERTIFICATE";
+            }
+
+            var gstDocs = rawLicenceDocs
+                .Where(x => IsGstDocument(x.Code, x.DocumentName))
+                .ToList();
+
+            var gstVerified =
+                gstDocs.Any(x => !x.IsDeleted &&
+                                 x.Status == VerificationDocumentStatus.Approved) ||
+                (KeepVerifiedWhileReverifying &&
+                 gstDocs.Any(x => !x.IsDeleted &&
+                                  x.Status == VerificationDocumentStatus.Pending) &&
+                 gstDocs.Any(x => x.IsDeleted &&
+                                  x.Status == VerificationDocumentStatus.Approved));
+
+            // Exactly what the admin decided: Verified / Pending / Rejected.
+            // "Not Available" = the company has not uploaded a GST document.
+            var gstStatus =
+                gstVerified ? "Verified"
+                : gstDocs.Any(x => !x.IsDeleted &&
+                                   (x.Status == VerificationDocumentStatus.Pending ||
+                                    x.Status == VerificationDocumentStatus.Resubmission)) ? "Pending"
+                : gstDocs.Any(x => !x.IsDeleted &&
+                                   x.Status == VerificationDocumentStatus.Rejected) ? "Rejected"
+                : "Not Available";
 
             //-------------------------------------------------------
             // Open Jobs
@@ -1645,7 +1700,9 @@ public class PublicCompanyService : IPublicCompanyService
                 MapEmbedUrl =
                     BuildMapEmbedUrl(company),
 
-                GstRegistered = company.GstRegistered,
+                GstRegistered = gstVerified,
+
+                GstStatus = gstStatus,
 
                 // These were previously never set (defaulted to false for
                 // every company, even ones with an Admin-approved licence

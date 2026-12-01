@@ -108,6 +108,9 @@ namespace JobPortal.Application.DTOs.Candidate
 
         public bool GstRegistered { get; set; }
 
+        /// <summary>"Verified" | "Pending" | "Rejected" | "Not Available" - the admin's decision on the GST Certificate.</summary>
+        public string GstStatus { get; set; } = "Not Available";
+
         // Rule-aware flags: null = NOT APPLICABLE for this company
         // (see LicenceRule), true = verified, false = applicable but not
         // verified yet.
@@ -163,7 +166,7 @@ namespace JobPortal.Application.DTOs.Candidate
         /// <summary>Card title, e.g. "POE Licence".</summary>
         public string Label { get; set; } = string.Empty;
 
-        /// <summary>"Verified" | "Pending" | "Not Available"</summary>
+        /// <summary>"Verified" | "Pending" | "Rejected" | "Not Available"</summary>
         public string Status { get; set; } = "Not Available";
 
         /// <summary>Which document satisfied it, e.g. "RPSL Licence".</summary>

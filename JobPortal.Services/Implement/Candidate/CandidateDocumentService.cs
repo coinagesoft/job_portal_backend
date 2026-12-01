@@ -2548,8 +2548,7 @@ public class CandidateDocumentService : ICandidateDocumentService
         List<string> affindaSkills,
         Guid candidateId)
     {
-        if (affindaSkills == null || !affindaSkills.Any())
-            return;
+        affindaSkills ??= new List<string>();
 
         var existingSkills = await _context.CandidateSkills
             .Where(x => x.CandidateId == candidateId && x.SkillType == "Skill")

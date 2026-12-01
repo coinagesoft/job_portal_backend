@@ -610,7 +610,7 @@ namespace JobPortal.Services.Implement.Recruiter
 
                 CvUrl =
                    unlocked
-                        ? latestCv?.CvPdfUrl
+                        ? candidate.GeneratedCvFileUrl
                         ?? latestCv?.CvFileUrl
                         : null
             };
@@ -682,9 +682,13 @@ namespace JobPortal.Services.Implement.Recruiter
 
                 CvId = cv.CvId,
 
-                CvUrl = cv.CvPdfUrl ??
-                        cv.CvFileUrl ??
-                        string.Empty,
+                // Recruiters get the Portal (generated) CV, not the original upload.
+                CvUrl = await _context.CandidateProfiles
+                            .Where(p => p.CandidateId == request.CandidateId)
+                            .Select(p => p.GeneratedCvFileUrl)
+                            .FirstOrDefaultAsync()
+                        ?? cv.CvFileUrl
+                        ?? string.Empty,
 
                 CreditsDeducted = 0,
 
@@ -1477,47 +1481,24 @@ namespace JobPortal.Services.Implement.Recruiter
                     Message = "Profile is locked. Unlock this candidate to download their CV."
                 };
 
-            // 2. Pick the CV to hand over.
-            //    Prefer the resume the candidate actually UPLOADED: it is
-            //    delivered byte-for-byte in whatever language it was written
-            //    in (Marathi, Hindi, ...). The portal-generated CV is rebuilt
-            //    from profile fields and is only the fallback for candidates
-            //    who never uploaded a file.
-            //    AffindaJobId is only set on a real upload, which is how we
-            //    tell it apart from the stub rows GetLatestCandidateCvAsync
-            //    creates purely to satisfy the download-history foreign key.
+            // 2. Recruiters always receive the PORTAL (generated) CV, never the
+            //    resume the candidate originally uploaded. The Portal CV is
+            //    rebuilt from the candidate's profile whenever it changes, so
+            //    it is the cleaned-up, portal-verified version.
+            //    If none exists yet, it is generated on the spot.
             var candidateProfile = await _context.CandidateProfiles
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.CandidateId == candidateId);
 
-            var uploadedCv = await _context.CandidateCvs
-                .Where(c => c.CandidateId == candidateId
-                    && c.CvFileUrl != null
-                    && c.AffindaJobId != null)
-                .OrderByDescending(c => c.GeneratedAt)
-                .FirstOrDefaultAsync();
-
-            string? cvFileUrl = uploadedCv?.CvFileUrl;
-            bool isGeneratedCv = false;
-
-            if (string.IsNullOrWhiteSpace(cvFileUrl))
-            {
-                cvFileUrl = candidateProfile?.GeneratedCvFileUrl;
-                isGeneratedCv = !string.IsNullOrWhiteSpace(cvFileUrl);
-            }
+            string? cvFileUrl = candidateProfile?.GeneratedCvFileUrl;
+            bool isGeneratedCv = true;
 
             if (string.IsNullOrWhiteSpace(cvFileUrl) && candidateProfile != null)
             {
-                // Nothing uploaded and nothing generated yet — build a Portal
-                // CV from whatever profile data the candidate has filled in
-                // rather than telling the employer there's nothing to give them.
                 var generated = await _cvGeneration.GenerateCvAsync(candidateId);
 
                 if (generated.Success && !string.IsNullOrWhiteSpace(generated.GeneratedCvUrl))
-                {
                     cvFileUrl = generated.GeneratedCvUrl;
-                    isGeneratedCv = true;
-                }
             }
 
             if (string.IsNullOrWhiteSpace(cvFileUrl))
