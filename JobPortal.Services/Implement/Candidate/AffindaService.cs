@@ -264,13 +264,30 @@ public class AffindaService : IAffindaService
      d?.TotalYearsExperience?.Parsed.HasValue == true
          ? (int)Math.Round(d.TotalYearsExperience.Parsed.Value)
          : null;
-        var skills =
+        // Skills must come from the candidate's own CV text only:
+        //   1. the skill must literally appear in the CV (drops AI-inferred /
+        //      taxonomy-guessed skills the candidate never wrote), and
+        //   2. IT / software skills are removed (blue-collar portal).
+        var cvText = JobPortal.Services.AI.CvSkillMatcher.NormalizeText(d?.RawText);
+
+        var allParsedSkills =
             (d?.Skill ?? new())
                 .Where(s => !string.IsNullOrWhiteSpace(s.Parsed?.Name))
-                .Select(s => s.Parsed!.Name!)
-                .Where(name => !JobPortal.Services.AI.BlueCollarSkillFilter.IsItSkill(name))
+                .Select(s => s.Parsed!.Name!.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+
+        var skills =
+            allParsedSkills
+                .Where(name => JobPortal.Services.AI.CvSkillMatcher.AppearsInCv(name, cvText))
+                .Where(name => !JobPortal.Services.AI.BlueCollarSkillFilter.IsItSkill(name))
+                .ToList();
+
+        var droppedSkills = allParsedSkills.Except(skills, StringComparer.OrdinalIgnoreCase).ToList();
+        var droppedText = string.Join(", ", droppedSkills);
+        Console.WriteLine(cvText.Length == 0
+            ? "WARNING: Affinda returned no raw CV text - skills could not be verified against the CV."
+            : $"Skills kept: {skills.Count} | dropped (not in CV / IT): {droppedSkills.Count} -> {droppedText}");
 
         var rawJson = JsonSerializer.Serialize(document, new JsonSerializerOptions
         {
