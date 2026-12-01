@@ -268,6 +268,7 @@ public class AffindaService : IAffindaService
             (d?.Skill ?? new())
                 .Where(s => !string.IsNullOrWhiteSpace(s.Parsed?.Name))
                 .Select(s => s.Parsed!.Name!)
+                .Where(name => !JobPortal.Services.AI.BlueCollarSkillFilter.IsItSkill(name))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 

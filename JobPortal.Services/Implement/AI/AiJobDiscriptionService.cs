@@ -1,4 +1,5 @@
 ﻿using JobPortal.Application.DTOs.Recruiter.AIJobDescription;
+using JobPortal.Services.AI;
 using JobPortal.Services.IImplement.AI;
 using Microsoft.Extensions.Configuration;
 using System.Net.Http.Headers;
@@ -60,6 +61,10 @@ public class AiJobDescriptionService : IAiJobDescriptionService
                     structure, accommodation/travel if relevant to maritime/offshore work,
                     growth opportunities, work culture).
                   - suggestedSkills: 8-12 short skill strings relevant to the role.
+                    This is a BLUE-COLLAR / skilled-trades portal: suggest only trade,
+                    technical, safety, certification and on-the-job skills. NEVER suggest
+                    IT, software, programming, web or data skills (e.g. Python, Java,
+                    HTML, SQL, software development, machine learning).
 
                 Return ONLY valid JSON - no markdown, no preamble:
                 {
@@ -93,7 +98,7 @@ public class AiJobDescriptionService : IAiJobDescriptionService
             var responsibilities = GetArr("responsibilities");
             var requirements = GetArr("requirements");
             var benefits = GetArr("benefits");
-            var skills = GetArr("suggestedSkills");
+            var skills = BlueCollarSkillFilter.RemoveItSkills(GetArr("suggestedSkills"));
 
             if (string.IsNullOrWhiteSpace(summary) && responsibilities.Count == 0)
                 return AutoGenFailure("AI returned an empty description.");
@@ -238,6 +243,8 @@ public class AiJobDescriptionService : IAiJobDescriptionService
         {
             var systemPrompt =
                 "You are a job portal expert for the maritime, offshore, and skilled-trades industry. " +
+                "This is a blue-collar portal: suggest only trade, technical, safety and certification skills, " +
+                "and NEVER IT, software, programming, web or data skills. " +
                 "Return ONLY a JSON array of skill strings — no extra text, no markdown, no explanation.";
 
             var userPrompt =
@@ -251,7 +258,8 @@ public class AiJobDescriptionService : IAiJobDescriptionService
             var raw = await CallChatAsync(systemPrompt, userPrompt, maxTokens: 400);
             raw = StripFences(raw);
 
-            var skills = JsonSerializer.Deserialize<List<string>>(raw) ?? new();
+            var skills = BlueCollarSkillFilter.RemoveItSkills(
+                JsonSerializer.Deserialize<List<string>>(raw));
 
             return new AiSkillSuggestionResponseDto { Success = true, Skills = skills };
         }
