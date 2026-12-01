@@ -16,7 +16,7 @@ public class UpdateAvailabilityRequestDto
         ErrorMessage = "Must be: Available, Not Available, Open_To_Opportunities, or Not_Looking")]
     public string AvailabilityStatus { get; set; } = "Available";
 
-    /// <summary>Required when AvailabilityStatus is "Not Available".</summary>
+    /// <summary>Optional when AvailabilityStatus is "Not Available" (when the candidate will be available).</summary>
     public string? AvailableIn { get; set; }
 }
 

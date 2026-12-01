@@ -16,6 +16,7 @@ using JobPortal.Services.IImplement.ICoupon;
 using JobPortal.Services.IImplement.IRecruiter;
 using JobPortal.Services.Implement.Coupons;
 using JobPortal.Services.Implement.Public;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -1271,11 +1272,27 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
 
 
 
+            // Keep the registration session in sync with the email the
+            // user is verifying now. Without this, a later "resend" (or a
+            // change of email after a first OTP) used a stale / null
+            // session.CompanyEmail and failed with
+            // "Value cannot be null (Parameter 'text')".
+            var newEmail = request.CompanyEmail.Trim();
+
+            if (!string.Equals(
+                    session.CompanyEmail,
+                    newEmail,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                session.CompanyEmail = newEmail;
+                session.CompanyEmailVerified = false;
+            }
+
             var otp = GenerateOtp();
 
             // ===== QA BYPASS: real email OTP send disabled =====
             await _emailService.SendOtpEmailAsync(
-                request.CompanyEmail,
+                newEmail,
                 otp);
             // ===== END QA BYPASS =====
 
@@ -1430,11 +1447,20 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
                 };
             }
 
+            if (string.IsNullOrWhiteSpace(session.CompanyEmail))
+            {
+                return new OtpResponseDto
+                {
+                    Success = false,
+                    Message = "Please enter your company email and click Send OTP."
+                };
+            }
+
             var otp = GenerateOtp();
 
             // ===== QA BYPASS: real email OTP send disabled =====
             await _emailService.SendOtpEmailAsync(
-                session.CompanyEmail!,
+                session.CompanyEmail,
                 otp);
             // ===== END QA BYPASS =====
 
@@ -1454,9 +1480,9 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
                 new OtpVerification
                 {
                     OtpId = Guid.NewGuid(),
-                    Email = session.CompanyEmail!,
-                    MobileNumber = session.MobileNumber!,
-                    CountryCode = session.CountryCode!,
+                    Email = session.CompanyEmail,
+                    MobileNumber = session.MobileNumber,
+                    CountryCode = session.CountryCode,
                     OtpCode = BCrypt.Net.BCrypt.HashPassword(otp),
                     OtpSentAt = DateTime.UtcNow,
                     OtpExpiresAt = DateTime.UtcNow.AddMinutes(10),
@@ -1536,6 +1562,17 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
             }
 
 
+
+            // Keep the session in sync with the number being verified so
+            // resend / verify always use the current number.
+            if (session.MobileNumber != request.MobileNumber ||
+                session.CountryCode != request.CountryCode)
+            {
+                session.MobileNumber = request.MobileNumber;
+                session.CountryCode = request.CountryCode;
+                session.MobileVerified = false;
+                await _context.SaveChangesAsync();
+            }
 
             var fullPhone = $"{request.CountryCode}{request.MobileNumber}";
 
@@ -1662,6 +1699,16 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
                 {
                     Success = false,
                     Message = "Session expired."
+                };
+            }
+
+            if (string.IsNullOrWhiteSpace(session.MobileNumber) ||
+                string.IsNullOrWhiteSpace(session.CountryCode))
+            {
+                return new OtpResponseDto
+                {
+                    Success = false,
+                    Message = "Please enter your mobile number and click Send OTP."
                 };
             }
 
@@ -2608,14 +2655,6 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
             // FILE VALIDATION
             // --------------------------------------------------
 
-            var allowedTypes = new[]
-            {
-            "application/pdf",
-            "image/jpeg",
-            "image/jpg",
-            "image/png"
-        };
-
             const long maxSize =
                 5 * 1024 * 1024;
 
@@ -2651,15 +2690,14 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
                 // FILE TYPE
                 // ----------------------------------------------
 
-                if (!allowedTypes.Contains(
-                    document.File.ContentType))
+                if (!IsAllowedDocumentFile(document.File))
                 {
                     return new RegistrationDocumentsResponseDto
                     {
                         Success = false,
 
                         Message =
-                            $"{document.File.FileName} must be PDF, JPG or PNG."
+                            $"{document.File.FileName} must be a PDF or an image (JPG, JPEG, PNG, WEBP, GIF, BMP, TIFF, HEIC)."
                     };
                 }
 
@@ -4270,5 +4308,28 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
                 Message = "An error occurred while submitting your suggestion."
             };
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Employer document upload: accept PDF and common image formats.
+    // Browsers/phones often send an empty or generic content type
+    // (e.g. application/octet-stream for .heic), so the file extension
+    // is checked as well as the content type.
+    // ------------------------------------------------------------------
+    private static readonly HashSet<string> AllowedDocumentExtensions =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".pdf", ".jpg", ".jpeg", ".png", ".webp",
+            ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif"
+        };
+
+    private static bool IsAllowedDocumentFile(IFormFile file)
+    {
+        var ext = Path.GetExtension(file.FileName ?? string.Empty);
+        if (!string.IsNullOrEmpty(ext) && AllowedDocumentExtensions.Contains(ext))
+            return true;
+
+        var type = (file.ContentType ?? string.Empty).ToLowerInvariant();
+        return type == "application/pdf" || type.StartsWith("image/");
     }
 }

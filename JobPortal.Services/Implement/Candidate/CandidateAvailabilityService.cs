@@ -71,21 +71,13 @@ public class CandidateAvailabilityService : ICandidateAvailabilityService
             request.AvailabilityStatus, "Available",
             StringComparison.OrdinalIgnoreCase);
 
-        // "Not Available" must say when the candidate will be available,
-        // matching the PATCH endpoint in CandidateProfileService.
-        if (string.Equals(request.AvailabilityStatus, "Not Available",
-                StringComparison.OrdinalIgnoreCase)
-            && string.IsNullOrWhiteSpace(request.AvailableIn))
-        {
-            return new AvailabilityResponseDto
-            {
-                Success = false,
-                Message = "Please select when you will be available."
-            };
-        }
-
+        // The status is always saved so employers see it immediately.
+        // The "available in" period is optional here; the candidate picks
+        // it afterwards and it arrives in a follow-up call.
         profile.AvailabilityStatus = request.AvailabilityStatus;
-        profile.AvailableIn = isAvailable ? null : request.AvailableIn?.Trim();
+        profile.AvailableIn = isAvailable || string.IsNullOrWhiteSpace(request.AvailableIn)
+            ? null
+            : request.AvailableIn.Trim();
         profile.AvailabilityUpdatedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync();

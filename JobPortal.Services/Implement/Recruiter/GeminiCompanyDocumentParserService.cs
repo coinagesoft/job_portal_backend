@@ -61,8 +61,7 @@ public class GeminiCompanyDocumentParserService
         var base64 =
             Convert.ToBase64String(bytes);
 
-        var mimeType =
-            document.ContentType;
+        var mimeType = ResolveMimeType(document);
 
 
         // ===========================================================
@@ -710,5 +709,29 @@ Return format:
 
 
         return false;
+    }
+
+
+    // Browsers/phones may send an empty or generic content type for some
+    // files (e.g. .heic), so fall back to the file extension.
+    private static string ResolveMimeType(IFormFile document)
+    {
+        var type = (document.ContentType ?? string.Empty).ToLowerInvariant();
+        if (type == "application/pdf" || type.StartsWith("image/"))
+            return type == "image/jpg" ? "image/jpeg" : type;
+
+        return Path.GetExtension(document.FileName ?? string.Empty).ToLowerInvariant() switch
+        {
+            ".pdf" => "application/pdf",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".png" => "image/png",
+            ".webp" => "image/webp",
+            ".gif" => "image/gif",
+            ".bmp" => "image/bmp",
+            ".tif" or ".tiff" => "image/tiff",
+            ".heic" => "image/heic",
+            ".heif" => "image/heif",
+            _ => type
+        };
     }
 }

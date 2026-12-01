@@ -611,17 +611,14 @@ public class CandidateProfileService : ICandidateProfileService
         }
         else
         {
-            // Not available → future availability is required
-            if (string.IsNullOrWhiteSpace(r.AvailableIn))
-            {
-                return new()
-                {
-                    Success = false,
-                    Message = "Please select when you will be available."
-                };
-            }
-
-            c.AvailableIn = r.AvailableIn.Trim();
+            // Not available → the status itself must always be saved so
+            // employers see it immediately. The "available in" period is
+            // optional here: the candidate picks it afterwards and it is
+            // sent in a follow-up call. (Previously a missing period
+            // rejected the whole request, so the status never reached the DB.)
+            c.AvailableIn = string.IsNullOrWhiteSpace(r.AvailableIn)
+                ? null
+                : r.AvailableIn.Trim();
         }
 
         c.AvailabilityUpdatedAt = DateTime.UtcNow;
