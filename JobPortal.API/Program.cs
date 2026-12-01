@@ -315,6 +315,8 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.ForwardLimit = 1;
 });
 
+builder.Services.AddMemoryCache();
+
 var app = builder.Build();
 
 app.UseForwardedHeaders();
