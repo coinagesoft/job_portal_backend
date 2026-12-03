@@ -1,29 +1,22 @@
-﻿namespace JobPortal.Application.DTOs.Candidate.Auth
+﻿using System.ComponentModel.DataAnnotations;
+
+namespace JobPortal.Application.DTOs.Candidate.Auth
 {
-    // POST /api/candidate/auth/paypal/create-order
+    // POST /api/candidate/membership/paypal/create-order
     //
-    // The price, currency and plan are always resolved server-side from the
-    // visitor's detected region. The PayPal order is bound to the credential
-    // the registration will later present, so it can't be used by anyone else:
-    //  - OTP registration            -> OtpToken (from verify-otp)
-    //  - Google / LinkedIn sign-up   -> AccessToken (the provider access token)
+    // Authenticated. The candidate comes from the JWT; the price, currency and plan
+    // are always resolved server-side from the visitor's detected region. The PayPal
+    // order is bound to the logged-in candidate, so it can't be used by anyone else.
     public class CreateCandidatePayPalOrderRequestDto
     {
-        public string? OtpToken { get; set; }
-
-        public string? AccessToken { get; set; }
-
         public string? CouponCode { get; set; }
     }
 
-    // POST /api/candidate/auth/paypal/capture
+    // POST /api/candidate/membership/paypal/capture
     public class CaptureCandidatePayPalRequestDto
     {
+        [Required]
         public string PayPalOrderId { get; set; } = string.Empty;
-
-        public string? OtpToken { get; set; }
-
-        public string? AccessToken { get; set; }
     }
 
     public class CaptureCandidatePayPalResponseDto

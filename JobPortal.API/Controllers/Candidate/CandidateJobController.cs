@@ -1,5 +1,4 @@
-﻿
-using JobPortal.Application.DTOs.Candidate.Jobs;
+﻿using JobPortal.Application.DTOs.Candidate.Jobs;
 using JobPortal.Services.IImplement.ICandidate;
 using JobPortal.Services.Implement.Candidate;
 using Microsoft.AspNetCore.Authorization;
@@ -40,7 +39,7 @@ public class CandidateJobController : ControllerBase
     }
 
 
-  
+
 
 
     //[HttpGet("company_details/{employerId}")]
@@ -60,7 +59,7 @@ public class CandidateJobController : ControllerBase
 
     //    return Ok(result);
     //}
- 
+
 
 
     [HttpGet("filter-options")]
@@ -72,7 +71,7 @@ public class CandidateJobController : ControllerBase
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
-  
+
 
 
     [HttpGet("saved")]
@@ -88,7 +87,7 @@ public class CandidateJobController : ControllerBase
         return result.Success ? Ok(result) : BadRequest(result);
     }
 
- 
+
     [HttpGet("GetAppliedJobs")]
     [ProducesResponseType(typeof(MyApplicationsResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -149,6 +148,7 @@ public class CandidateJobController : ControllerBase
     [ProducesResponseType(typeof(ApplyJobResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status402PaymentRequired)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> ApplyJob(
         Guid jobId,
@@ -162,6 +162,11 @@ public class CandidateJobController : ControllerBase
             return Unauthorized(new { message = "Please log in to apply for jobs." });
 
         var result = await _jobService.ApplyJobAsync(jobId, id, request);
+
+        // Registration fee not paid yet -> 402 so the UI opens the payment popup,
+        // then calls /api/candidate/membership/activate and submits the application again.
+        if (!result.Success && result.PaymentRequired)
+            return StatusCode(StatusCodes.Status402PaymentRequired, result);
 
         // Return 409 specifically for "already applied" to let the UI handle it differently
         if (!result.Success && result.Message.Contains("already applied"))

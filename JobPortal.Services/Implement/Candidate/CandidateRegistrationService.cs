@@ -29,7 +29,6 @@ namespace JobPortal.Services.Implement.Candidate
         private readonly ITwilioOtpService _twilioOtpService;
         private readonly IConfiguration _config;
         private readonly IHttpClientFactory _httpClientFactory;
-        private readonly CandidateMembershipPaymentService _payments;
         private const int OtpExpiryMinutes = 10;
         private const int ResendCooldownSeconds = 60;
         private const int MaxOtpAttempts = 5;
@@ -40,7 +39,6 @@ namespace JobPortal.Services.Implement.Candidate
             ITwilioOtpService twilioOtpService,
             IConfiguration config,
             IHttpClientFactory httpClientFactory,
-            CandidateMembershipPaymentService payments,
             ILogger<CandidateRegistrationService> logger)
         {
             _context = context;
@@ -50,7 +48,6 @@ namespace JobPortal.Services.Implement.Candidate
             _config = config;
             _twilioOtpService = twilioOtpService;
             _httpClientFactory = httpClientFactory;
-            _payments = payments;
         }
 
         public async Task<AuthResponseDto> GoogleRegisterAsync(CandidateGoogleRegisterRequestDto request, string ipAddress)
@@ -59,17 +56,6 @@ namespace JobPortal.Services.Implement.Candidate
             {
                 if (!request.TermsAccepted)
                     return AuthFail("Terms and Conditions must be accepted.");
-                // India pays with Razorpay (order + payment + signature), everywhere
-                // else with PayPal (captured order id). Which one applies, the amount,
-                // the currency and replay protection are verified below.
-                if (string.IsNullOrWhiteSpace(request.PayPalOrderId) &&
-                    (string.IsNullOrWhiteSpace(request.RazorpayPaymentId) ||
-                     string.IsNullOrWhiteSpace(request.RazorpayOrderId) ||
-                     string.IsNullOrWhiteSpace(request.RazorpaySignature)))
-                {
-                    return AuthFail("Payment verification failed.");
-                }
-
                 var httpClient = _httpClientFactory.CreateClient();
                 httpClient.DefaultRequestHeaders.Authorization =
                     new AuthenticationHeaderValue("Bearer", request.AccessToken);
@@ -102,31 +88,10 @@ namespace JobPortal.Services.Implement.Candidate
                     PasswordHash = "GOOGLE_AUTH",
                     AccountStatus = AccountStatus.Active,
                     KycStatus = KycStatus.Pending,
-                    PaymentStatus = PaymentStatus.Paid,
+                    PaymentStatus = PaymentStatus.Unpaid,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
-                // Never trust the price from the frontend: the plan, coupon, amount and
-                // currency are re-derived from the database and checked against what the
-                // gateway says was actually paid. The UserId exists, so a coupon's
-                // per-user limit can be enforced. A PayPal order is bound to the access
-                // token it was created for.
-                var payment = await _payments.VerifyPaymentAsync(
-                    new CandidatePaymentProof
-                    {
-                        PlanId = request.PlanId,
-                        CouponCode = request.CouponCode,
-                        RazorpayOrderId = request.RazorpayOrderId,
-                        RazorpayPaymentId = request.RazorpayPaymentId,
-                        RazorpaySignature = request.RazorpaySignature,
-                        PayPalOrderId = request.PayPalOrderId,
-                        BindingSecret = request.AccessToken
-                    },
-                    user.UserId);
-
-                if (!payment.Success)
-                    return AuthFail(payment.Message);
-
                 _context.Users.Add(user);
 
                 var profile = new JobPortal.Domain.Entities.CandidateProfile
@@ -137,29 +102,15 @@ namespace JobPortal.Services.Implement.Candidate
                     ProfileStatus = "Incomplete",
                     ProfileCompletionPct = 0,
                     AvailabilityStatus = "Available",
-                    IsMember = true,
-                    MembershipPlanId = payment.Plan.PlanId,
-                    MembershipPurchasedAt = DateTime.UtcNow,
+                    // Registration is free; the fee is taken when they first apply for a job.
+                    IsMember = false,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
                 _context.CandidateProfiles.Add(profile);
 
-                // Everything from here must succeed together: user, profile, payment,
-                // coupon redemption + usage, invoice. The explicit transaction also lets
-                // the advisory lock used for the invoice number do its job.
-                await using var dbTransaction = await _context.Database.BeginTransactionAsync();
-
-                var recordError = await _payments.RecordPaymentAsync(user, profile, payment);
-
-                if (recordError != null)
-                {
-                    await dbTransaction.RollbackAsync();
-                    return AuthFail(recordError);
-                }
-
+                // One SaveChanges = one database transaction: user and profile are created together.
                 await _context.SaveChangesAsync();
-                await dbTransaction.CommitAsync();
                 var (token, _) = await _jwtService.GenerateTokenAsync(user.UserId, user.UserType.ToString(), user.MobileNumber, candidateId: profile.CandidateId);
                 return new AuthResponseDto
                 {
@@ -184,17 +135,6 @@ namespace JobPortal.Services.Implement.Candidate
             {
                 if (!request.TermsAccepted)
                     return AuthFail("Terms and Conditions must be accepted.");
-                // India pays with Razorpay (order + payment + signature), everywhere
-                // else with PayPal (captured order id). Which one applies, the amount,
-                // the currency and replay protection are verified below.
-                if (string.IsNullOrWhiteSpace(request.PayPalOrderId) &&
-                    (string.IsNullOrWhiteSpace(request.RazorpayPaymentId) ||
-                     string.IsNullOrWhiteSpace(request.RazorpayOrderId) ||
-                     string.IsNullOrWhiteSpace(request.RazorpaySignature)))
-                {
-                    return AuthFail("Payment verification failed.");
-                }
-
                 // No code exchange here — reuse the access token from the verify step
                 var httpClient = _httpClientFactory.CreateClient();
                 httpClient.DefaultRequestHeaders.Authorization =
@@ -226,31 +166,10 @@ namespace JobPortal.Services.Implement.Candidate
                     PasswordHash = "LINKEDIN_AUTH",
                     AccountStatus = AccountStatus.Active,
                     KycStatus = KycStatus.Pending,
-                    PaymentStatus = PaymentStatus.Paid,
+                    PaymentStatus = PaymentStatus.Unpaid,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
-                // Never trust the price from the frontend: the plan, coupon, amount and
-                // currency are re-derived from the database and checked against what the
-                // gateway says was actually paid. The UserId exists, so a coupon's
-                // per-user limit can be enforced. A PayPal order is bound to the access
-                // token it was created for.
-                var payment = await _payments.VerifyPaymentAsync(
-                    new CandidatePaymentProof
-                    {
-                        PlanId = request.PlanId,
-                        CouponCode = request.CouponCode,
-                        RazorpayOrderId = request.RazorpayOrderId,
-                        RazorpayPaymentId = request.RazorpayPaymentId,
-                        RazorpaySignature = request.RazorpaySignature,
-                        PayPalOrderId = request.PayPalOrderId,
-                        BindingSecret = request.AccessToken
-                    },
-                    user.UserId);
-
-                if (!payment.Success)
-                    return AuthFail(payment.Message);
-
                 _context.Users.Add(user);
 
                 var profile = new JobPortal.Domain.Entities.CandidateProfile
@@ -261,29 +180,15 @@ namespace JobPortal.Services.Implement.Candidate
                     ProfileStatus = "Incomplete",
                     ProfileCompletionPct = 0,
                     AvailabilityStatus = "Available",
-                    IsMember = true,
-                    MembershipPlanId = payment.Plan.PlanId,
-                    MembershipPurchasedAt = DateTime.UtcNow,
+                    // Registration is free; the fee is taken when they first apply for a job.
+                    IsMember = false,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
                 _context.CandidateProfiles.Add(profile);
 
-                // Everything from here must succeed together: user, profile, payment,
-                // coupon redemption + usage, invoice. The explicit transaction also lets
-                // the advisory lock used for the invoice number do its job.
-                await using var dbTransaction = await _context.Database.BeginTransactionAsync();
-
-                var recordError = await _payments.RecordPaymentAsync(user, profile, payment);
-
-                if (recordError != null)
-                {
-                    await dbTransaction.RollbackAsync();
-                    return AuthFail(recordError);
-                }
-
+                // One SaveChanges = one database transaction: user and profile are created together.
                 await _context.SaveChangesAsync();
-                await dbTransaction.CommitAsync();
                 var (token, _) = await _jwtService.GenerateTokenAsync(user.UserId, user.UserType.ToString(), user.MobileNumber, candidateId: profile.CandidateId);
                 _logger.LogInformation("New candidate registered via LinkedIn - UserId:{Id} IP:{IP}", user.UserId, ipAddress);
                 return new AuthResponseDto

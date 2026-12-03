@@ -14,8 +14,10 @@ using Microsoft.Extensions.Logging;
 namespace JobPortal.Services.Implement.Candidate;
 
 /// <summary>
-/// Candidate membership payments, for every way a candidate can register
-/// (mobile/email OTP, Google, LinkedIn):
+/// Candidate membership (registration fee) payments.
+///
+/// Registration itself is FREE. The fee is collected when a logged-in candidate
+/// tries to apply for a job and has not paid yet:
 ///
 ///   India           -> Razorpay (INR)
 ///   Outside India   -> PayPal   (currency of the visitor's pricing region)
@@ -24,22 +26,24 @@ namespace JobPortal.Services.Implement.Candidate;
 /// <see cref="VisitorCountryService"/>); nothing in here trusts a client-supplied
 /// amount, currency or gateway.
 ///
-/// The candidate pays BEFORE the account exists, so there is no PaymentTransaction
-/// to reconcile against up front. Instead:
-///   1. <see cref="CreatePayPalOrderAsync"/> creates the PayPal order and binds it
-///      (custom_id) to the credential the registration will present.
-///   2. <see cref="CapturePayPalOrderAsync"/> captures it after the buyer approves.
-///   3. The register endpoint calls <see cref="VerifyPaymentAsync"/>, which re-checks
-///      everything against PayPal / Razorpay and our own plan price, and then
-///      <see cref="RecordPaymentAsync"/> inside the registration transaction.
+/// Flow (all endpoints are authenticated, the candidate comes from the JWT):
+///   1. GetStatusAsync                 -> is payment needed, which gateway, how much.
+///   2. CreateRazorpayOrderAsync   or  CreatePayPalOrderAsync + CapturePayPalOrderAsync
+///   3. ActivateMembershipAsync        -> re-verifies the payment with the gateway and
+///                                        our own plan price, records the transaction /
+///                                        coupon redemption / invoice and flips
+///                                        IsMember. Only then can the candidate apply.
 /// </summary>
 public sealed class CandidateMembershipPaymentService
 {
     public const string GatewayRazorpay = "Razorpay";
     public const string GatewayPayPal = "PayPal";
 
+    // Kept as "CandidateRegistration" so existing admin revenue / invoice reports that
+    // filter on this transaction type keep working for the new apply-time payment too.
+    public const string MembershipTransactionType = "CandidateRegistration";
+
     private const string IndiaRegion = "in";
-    private const string OtpPurpose = "CandidateRegistration";
 
     private readonly AppDbContext _context;
     private readonly ICouponValidationService _couponValidationService;
@@ -62,13 +66,212 @@ public sealed class CandidateMembershipPaymentService
     }
 
     // ════════════════════════════════════════════════════════════
+    // Membership state
+    // ════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// True when the candidate has already paid the registration fee.
+    /// IsMember is the source of truth; a completed membership transaction is also
+    /// accepted so candidates who paid under the old "pay at registration" flow are
+    /// never asked to pay again, even if their IsMember flag was never set.
+    /// </summary>
+    public async Task<bool> HasMembershipAsync(Guid candidateId)
+    {
+        var isMember = await _context.CandidateProfiles
+            .AsNoTracking()
+            .Where(c => c.CandidateId == candidateId)
+            .Select(c => c.IsMember)
+            .FirstOrDefaultAsync();
+
+        if (isMember)
+            return true;
+
+        return await _context.PaymentTransactions
+            .AsNoTracking()
+            .AnyAsync(t =>
+                t.CandidateId == candidateId &&
+                t.TransactionType == MembershipTransactionType &&
+                t.PaymentStatus == "Completed");
+    }
+
+    /// <summary>
+    /// Tells the frontend whether it must show the payment popup, and with which
+    /// gateway / plan / price. Nothing here is trusted later: the order and the
+    /// activation re-derive everything on the server.
+    /// </summary>
+    public async Task<CandidateMembershipStatusDto> GetStatusAsync(
+        Guid candidateId,
+        VisitorCountryResult? visitor)
+    {
+        try
+        {
+            if (await HasMembershipAsync(candidateId))
+            {
+                return new CandidateMembershipStatusDto
+                {
+                    Success = true,
+                    IsMember = true,
+                    PaymentRequired = false,
+                    Message = "Membership is active."
+                };
+            }
+
+            // Same rule as the order endpoints: Razorpay unless another country was
+            // positively detected, so a geolocation outage doesn't block Indian candidates.
+            var gateway = visitor?.PaymentGateway ?? GatewayRazorpay;
+            var region = gateway == GatewayRazorpay
+                ? IndiaRegion
+                : (visitor?.Region ?? string.Empty).Trim().ToLowerInvariant();
+
+            var plan = region.Length == 0 ? null : await FindActivePlanAsync(region);
+
+            if (plan == null)
+            {
+                return new CandidateMembershipStatusDto
+                {
+                    Success = false,
+                    IsMember = false,
+                    PaymentRequired = true,
+                    PaymentGateway = gateway,
+                    Message = "Candidate membership is not available for your region right now."
+                };
+            }
+
+            return new CandidateMembershipStatusDto
+            {
+                Success = true,
+                IsMember = false,
+                PaymentRequired = true,
+                PaymentGateway = gateway,
+                PlanId = plan.PlanId,
+                PlanName = plan.PlanName,
+                Amount = plan.Price,
+                Currency = gateway == GatewayRazorpay
+                    ? "INR"
+                    : VisitorCountryService.CurrencyForRegion(plan.Region),
+                Region = plan.Region,
+                Message = "Registration payment is required to apply for jobs."
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Candidate GetStatusAsync error. CandidateId={CandidateId}", candidateId);
+
+            return new CandidateMembershipStatusDto
+            {
+                Success = false,
+                Message = "Could not load membership status. Please try again."
+            };
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════
+    // Razorpay — create order (India)
+    // ════════════════════════════════════════════════════════════
+
+    public async Task<CreateCandidateOrderResponseDto> CreateRazorpayOrderAsync(
+        Guid candidateId,
+        string? couponCode)
+    {
+        CreateCandidateOrderResponseDto Fail(string message) =>
+            new() { Success = false, PaymentGateway = GatewayRazorpay, Message = message };
+
+        try
+        {
+            var userId = await ResolveUserIdAsync(candidateId);
+
+            if (userId == Guid.Empty)
+                return Fail("Candidate profile not found.");
+
+            if (await HasMembershipAsync(candidateId))
+                return Fail("Your membership is already active.");
+
+            // India pricing region is fixed; never take it from the client.
+            var plan = await FindActivePlanAsync(IndiaRegion);
+
+            if (plan == null)
+                return Fail("Candidate membership is not available right now. Please try again later.");
+
+            if (plan.Price <= 0)
+                return Fail("This membership plan doesn't require payment.");
+
+            var originalAmount = plan.Price;
+            decimal discountAmount = 0;
+            string? appliedCouponCode = null;
+
+            if (!string.IsNullOrWhiteSpace(couponCode))
+            {
+                var couponResult = await _couponValidationService.ValidateCouponAsync(
+                    new ValidateCouponRequestDto
+                    {
+                        Code = couponCode.Trim(),
+                        PlanType = PlanType.Candidate,
+                        PlanId = plan.PlanId,
+                        Region = plan.Region
+                    },
+                    userId);
+
+                if (!couponResult.IsValid)
+                    return Fail(couponResult.Message);
+
+                discountAmount = Math.Clamp(couponResult.DiscountAmount, 0, originalAmount);
+                appliedCouponCode = couponResult.CouponCode;
+            }
+
+            var finalAmount = originalAmount - discountAmount;
+            var finalMinor = ToMinor(finalAmount);
+
+            if (finalMinor <= 0)
+                return Fail("The final payment amount must be greater than zero.");
+
+            var client = new Razorpay.Api.RazorpayClient(
+                _config["Razorpay:KeyId"],
+                _config["Razorpay:KeySecret"]);
+
+            var options = new Dictionary<string, object>
+            {
+                { "amount", finalMinor },
+                { "currency", "INR" },
+                { "receipt", $"CANDMEM-{plan.PlanId.ToString("N")[..12]}" }
+            };
+
+            Razorpay.Api.Order order = client.Order.Create(options);
+
+            return new CreateCandidateOrderResponseDto
+            {
+                Success = true,
+                PaymentGateway = GatewayRazorpay,
+                OrderId = order["id"].ToString(),
+                RazorpayKeyId = _config["Razorpay:KeyId"] ?? string.Empty,
+                Currency = "INR",
+                PlanId = plan.PlanId,
+                PlanName = plan.PlanName,
+                Amount = originalAmount,
+                AmountPaise = ToMinor(originalAmount),
+                DiscountAmount = discountAmount,
+                DiscountAmountPaise = ToMinor(discountAmount),
+                FinalAmount = finalAmount,
+                FinalAmountPaise = finalMinor,
+                CouponCode = appliedCouponCode,
+                Message = "Order created successfully."
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Candidate CreateRazorpayOrderAsync error. CandidateId={CandidateId}", candidateId);
+            return Fail("Payment gateway error. Please try again.");
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════
     // PayPal — create order (visitors outside India)
     // ════════════════════════════════════════════════════════════
 
     /// <summary>
-    /// custom_id stamped on the PayPal order. Derived from the credential the
-    /// registration will present (OTP token / provider access token), hashed so
-    /// the credential itself is never sent to PayPal.
+    /// The credential a PayPal order is bound to (custom_id on the order). For the
+    /// apply-time payment that is the logged-in candidate's own user id, so an order
+    /// created by one candidate can never be used to activate another. Hashed so the
+    /// raw value is never sent to PayPal.
     /// </summary>
     public static string PayPalRef(string bindingSecret)
     {
@@ -76,8 +279,12 @@ public sealed class CandidateMembershipPaymentService
         return "candmem-" + Convert.ToHexString(hash)[..32].ToLowerInvariant();
     }
 
+    private static string MembershipBindingSecret(Guid userId) =>
+        $"candidate-membership:{userId:N}";
+
     public async Task<CreateCandidateOrderResponseDto> CreatePayPalOrderAsync(
-        CreateCandidatePayPalOrderRequestDto request,
+        Guid candidateId,
+        string? couponCode,
         string visitorRegion)
     {
         CreateCandidateOrderResponseDto Fail(string message) =>
@@ -85,22 +292,13 @@ public sealed class CandidateMembershipPaymentService
 
         try
         {
-            var bindingSecret = ResolveBindingSecret(request.OtpToken, request.AccessToken);
+            var userId = await ResolveUserIdAsync(candidateId);
 
-            if (bindingSecret == null)
-                return Fail("Please verify your mobile number or email before paying.");
+            if (userId == Guid.Empty)
+                return Fail("Candidate profile not found.");
 
-            // OTP registration: the token must be a real, verified one.
-            if (!string.IsNullOrWhiteSpace(request.OtpToken))
-            {
-                var otpOk = await _context.OtpVerifications.AnyAsync(x =>
-                    x.VerificationToken == request.OtpToken &&
-                    x.IsVerified &&
-                    x.Purpose == OtpPurpose);
-
-                if (!otpOk)
-                    return Fail("OTP verification required.");
-            }
+            if (await HasMembershipAsync(candidateId))
+                return Fail("Your membership is already active.");
 
             // Region comes from the server-side IP lookup, not the client.
             var region = (visitorRegion ?? string.Empty).Trim().ToLowerInvariant();
@@ -108,14 +306,7 @@ public sealed class CandidateMembershipPaymentService
             if (region.Length == 0 || region == IndiaRegion)
                 return Fail("PayPal is not available for payments from India.");
 
-            var plan = await _context.MembershipPlans
-                .AsNoTracking()
-                .Where(p =>
-                    p.PlanType == PlanType.Candidate &&
-                    p.IsActive &&
-                    p.Region.ToLower() == region)
-                .OrderBy(p => p.Price)
-                .FirstOrDefaultAsync();
+            var plan = await FindActivePlanAsync(region);
 
             if (plan == null)
                 return Fail("Candidate membership is not available for your region right now.");
@@ -138,17 +329,17 @@ public sealed class CandidateMembershipPaymentService
             decimal discountAmount = 0;
             string? appliedCouponCode = null;
 
-            if (!string.IsNullOrWhiteSpace(request.CouponCode))
+            if (!string.IsNullOrWhiteSpace(couponCode))
             {
                 var couponResult = await _couponValidationService.ValidateCouponAsync(
                     new ValidateCouponRequestDto
                     {
-                        Code = request.CouponCode.Trim().ToUpperInvariant(),
+                        Code = couponCode.Trim(),
                         PlanType = PlanType.Candidate,
                         PlanId = plan.PlanId,
                         Region = plan.Region
                     },
-                    Guid.Empty);
+                    userId);
 
                 if (!couponResult.IsValid)
                     return Fail(couponResult.Message);
@@ -165,7 +356,7 @@ public sealed class CandidateMembershipPaymentService
             var order = await _payPal.CreateOrderAsync(
                 finalAmount,
                 currency,
-                PayPalRef(bindingSecret));
+                PayPalRef(MembershipBindingSecret(userId)));
 
             return new CreateCandidateOrderResponseDto
             {
@@ -188,7 +379,7 @@ public sealed class CandidateMembershipPaymentService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Candidate CreatePayPalOrderAsync error");
+            _logger.LogError(ex, "Candidate CreatePayPalOrderAsync error. CandidateId={CandidateId}", candidateId);
             return Fail("Payment gateway error. Please try again.");
         }
     }
@@ -198,69 +389,233 @@ public sealed class CandidateMembershipPaymentService
     // ════════════════════════════════════════════════════════════
 
     public async Task<CaptureCandidatePayPalResponseDto> CapturePayPalOrderAsync(
-        CaptureCandidatePayPalRequestDto request)
+        Guid candidateId,
+        string payPalOrderId)
     {
         CaptureCandidatePayPalResponseDto Fail(string message) =>
-            new() { Success = false, Message = message, PayPalOrderId = request.PayPalOrderId };
+            new() { Success = false, Message = message, PayPalOrderId = payPalOrderId };
 
         try
         {
-            if (string.IsNullOrWhiteSpace(request.PayPalOrderId))
+            if (string.IsNullOrWhiteSpace(payPalOrderId))
                 return Fail("PayPalOrderId is required.");
 
-            var bindingSecret = ResolveBindingSecret(request.OtpToken, request.AccessToken);
+            var userId = await ResolveUserIdAsync(candidateId);
 
-            if (bindingSecret == null)
-                return Fail("Registration verification is missing. Please start again.");
+            if (userId == Guid.Empty)
+                return Fail("Candidate profile not found.");
 
-            // The order must have been created for THIS registration.
-            var existing = await _payPal.GetOrderAsync(request.PayPalOrderId);
+            // The order must have been created for THIS candidate.
+            var existing = await _payPal.GetOrderAsync(payPalOrderId);
 
-            if (!string.Equals(existing.CustomId, PayPalRef(bindingSecret), StringComparison.Ordinal))
+            if (!string.Equals(
+                    existing.CustomId,
+                    PayPalRef(MembershipBindingSecret(userId)),
+                    StringComparison.Ordinal))
             {
                 _logger.LogWarning(
-                    "Candidate PayPal capture refused: order {OrderId} was not created for this registration.",
-                    request.PayPalOrderId);
+                    "Candidate PayPal capture refused: order {OrderId} was not created for candidate {CandidateId}.",
+                    payPalOrderId, candidateId);
 
-                return Fail("This PayPal order does not belong to your registration.");
+                return Fail("This PayPal order does not belong to your account.");
             }
 
             var capture = existing.IsCompleted
                 ? existing
-                : await _payPal.CaptureOrderAsync(request.PayPalOrderId);
+                : await _payPal.CaptureOrderAsync(payPalOrderId);
 
             if (!capture.IsCompleted)
             {
                 _logger.LogWarning(
                     "Candidate PayPal capture not completed. Order={OrderId} Status={Status}/{CaptureStatus}",
-                    request.PayPalOrderId, capture.Status, capture.CaptureStatus);
+                    payPalOrderId, capture.Status, capture.CaptureStatus);
 
                 return Fail("PayPal has not completed this payment. If money was deducted, contact support with your PayPal order reference.");
             }
 
-            // Amount / currency / plan are verified again when the registration is submitted.
+            // Amount / currency / plan are verified again when the membership is activated.
             return new CaptureCandidatePayPalResponseDto
             {
                 Success = true,
                 Captured = true,
-                PayPalOrderId = request.PayPalOrderId,
+                PayPalOrderId = payPalOrderId,
                 Message = "Payment captured."
             };
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Candidate CapturePayPalOrderAsync error. Order={OrderId}", request.PayPalOrderId);
+            _logger.LogError(ex, "Candidate CapturePayPalOrderAsync error. Order={OrderId}", payPalOrderId);
             return Fail("We couldn't confirm your PayPal payment. If money was deducted, contact support with your PayPal order reference.");
         }
     }
 
     // ════════════════════════════════════════════════════════════
-    // Verify a payment at registration time (Razorpay or PayPal)
+    // Activate the membership after a successful payment
+    // ════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Verifies the payment with the gateway (and against OUR plan price), then, in one
+    /// database transaction, records the PaymentTransaction / coupon redemption /
+    /// invoice and marks the candidate as a member. Safe to call twice: an already
+    /// active membership returns success without recording anything again.
+    /// </summary>
+    public async Task<ActivateCandidateMembershipResponseDto> ActivateMembershipAsync(
+        Guid candidateId,
+        ActivateCandidateMembershipRequestDto request)
+    {
+        ActivateCandidateMembershipResponseDto Fail(string message) =>
+            new() { Success = false, IsMember = false, Message = message };
+
+        try
+        {
+            var profile = await _context.CandidateProfiles
+                .Include(c => c.User)
+                .FirstOrDefaultAsync(c => c.CandidateId == candidateId);
+
+            if (profile == null)
+                return Fail("Candidate profile not found.");
+
+            var user = profile.User;
+
+            // Retry / double-click after a successful payment: nothing more to do.
+            if (await HasMembershipAsync(candidateId))
+                return AlreadyActive(profile);
+
+            var hasPayPalPayment = !string.IsNullOrWhiteSpace(request.PayPalOrderId);
+
+            var hasRazorpayPayment =
+                !string.IsNullOrWhiteSpace(request.RazorpayPaymentId) &&
+                !string.IsNullOrWhiteSpace(request.RazorpayOrderId) &&
+                !string.IsNullOrWhiteSpace(request.RazorpaySignature);
+
+            if (!hasPayPalPayment && !hasRazorpayPayment)
+                return Fail("Payment verification failed.");
+
+            // Never trust the price from the frontend: plan, coupon, amount and currency
+            // are re-derived from the database and checked against what the gateway says
+            // was actually paid. A PayPal order is bound to this candidate's user id.
+            var payment = await VerifyPaymentAsync(
+                new CandidatePaymentProof
+                {
+                    PlanId = request.PlanId,
+                    CouponCode = request.CouponCode,
+                    RazorpayOrderId = request.RazorpayOrderId,
+                    RazorpayPaymentId = request.RazorpayPaymentId,
+                    RazorpaySignature = request.RazorpaySignature,
+                    PayPalOrderId = request.PayPalOrderId,
+                    BindingSecret = MembershipBindingSecret(user.UserId)
+                },
+                user.UserId);
+
+            if (!payment.Success)
+                return Fail(payment.Message);
+
+            // Everything from here must succeed together: transaction, coupon
+            // redemption + usage, invoice, membership flags. The open transaction also
+            // lets the invoice-number advisory lock do its job.
+            await using var dbTransaction = await _context.Database.BeginTransactionAsync();
+
+            // Serialise concurrent activations for the same candidate, then re-check so
+            // two simultaneous requests can't both record the payment.
+            var lockKey = "candmem-" + candidateId.ToString("N");
+
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))");
+
+            var alreadyMember = await _context.CandidateProfiles
+                .AsNoTracking()
+                .Where(c => c.CandidateId == candidateId)
+                .Select(c => c.IsMember)
+                .FirstOrDefaultAsync();
+
+            if (alreadyMember)
+            {
+                await dbTransaction.RollbackAsync();
+                return AlreadyActive(profile);
+            }
+
+            var recordError = await RecordPaymentAsync(user, profile, payment);
+
+            if (recordError != null)
+            {
+                await dbTransaction.RollbackAsync();
+                return Fail(recordError);
+            }
+
+            var now = DateTime.UtcNow;
+
+            profile.IsMember = true;
+            profile.MembershipPlanId = payment.Plan.PlanId;
+            profile.MembershipPurchasedAt = now;
+            profile.UpdatedAt = now;
+
+            user.PaymentStatus = PaymentStatus.Paid;
+            user.UpdatedAt = now;
+
+            await _context.SaveChangesAsync();
+            await dbTransaction.CommitAsync();
+
+            _logger.LogInformation(
+                "Candidate membership activated. CandidateId={CandidateId} Plan={PlanId} Gateway={Gateway}",
+                candidateId, payment.Plan.PlanId, payment.Gateway);
+
+            return new ActivateCandidateMembershipResponseDto
+            {
+                Success = true,
+                IsMember = true,
+                AlreadyMember = false,
+                PlanId = payment.Plan.PlanId,
+                PlanName = payment.Plan.PlanName,
+                MembershipPurchasedAt = now,
+                Message = "Payment successful. You can now apply for jobs."
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Candidate ActivateMembershipAsync error. CandidateId={CandidateId}", candidateId);
+            return Fail("We couldn't complete your payment. If money was deducted, please contact support with your payment reference.");
+        }
+    }
+
+    private static ActivateCandidateMembershipResponseDto AlreadyActive(CandidateProfile profile) =>
+        new()
+        {
+            Success = true,
+            IsMember = true,
+            AlreadyMember = true,
+            PlanId = profile.MembershipPlanId,
+            MembershipPurchasedAt = profile.MembershipPurchasedAt,
+            Message = "Your membership is already active."
+        };
+
+    // ════════════════════════════════════════════════════════════
+    // Small lookups
+    // ════════════════════════════════════════════════════════════
+
+    private async Task<Guid> ResolveUserIdAsync(Guid candidateId) =>
+        await _context.CandidateProfiles
+            .AsNoTracking()
+            .Where(c => c.CandidateId == candidateId)
+            .Select(c => c.UserId)
+            .FirstOrDefaultAsync();
+
+    private Task<MembershipPlan?> FindActivePlanAsync(string region) =>
+        _context.MembershipPlans
+            .AsNoTracking()
+            .Where(p =>
+                p.PlanType == PlanType.Candidate &&
+                p.IsActive &&
+                p.Region.ToLower() == region)
+            .OrderBy(p => p.Price)
+            .FirstOrDefaultAsync();
+
+    // ════════════════════════════════════════════════════════════
+    // Verify a payment (used by ActivateMembershipAsync) (Razorpay or PayPal)
     // ════════════════════════════════════════════════════════════
 
     /// <summary>
     /// Proves the candidate really paid the right amount for the plan.
-    /// Pass the new user's id so a coupon's per-user limit can be enforced.
+    /// Pass the user's id so a coupon's per-user limit can be enforced.
     /// Does not write anything.
     /// </summary>
     public async Task<CandidatePaymentVerification> VerifyPaymentAsync(
@@ -386,7 +741,7 @@ public sealed class CandidateMembershipPaymentService
         if (alreadyUsed)
         {
             return CandidatePaymentVerification.Fail(
-                "This payment has already been used to complete a registration.");
+                "This payment has already been used.");
         }
 
         // ...and the order must be for exactly the amount WE calculated.
@@ -427,7 +782,7 @@ public sealed class CandidateMembershipPaymentService
         CandidatePaymentVerification verification)
     {
         if (string.IsNullOrWhiteSpace(proof.BindingSecret))
-            return CandidatePaymentVerification.Fail("Registration verification is missing. Please start again.");
+            return CandidatePaymentVerification.Fail("Payment verification is missing. Please start again.");
 
         var expectedCurrency = VisitorCountryService.CurrencyForRegion(plan.Region ?? string.Empty);
 
@@ -457,7 +812,7 @@ public sealed class CandidateMembershipPaymentService
         if (!string.Equals(capture.CustomId, PayPalRef(proof.BindingSecret), StringComparison.Ordinal))
         {
             return CandidatePaymentVerification.Fail(
-                "This PayPal payment does not belong to your registration.");
+                "This PayPal payment does not belong to your account.");
         }
 
         if (!string.Equals(capture.CapturedCurrency, expectedCurrency, StringComparison.OrdinalIgnoreCase) ||
@@ -483,7 +838,7 @@ public sealed class CandidateMembershipPaymentService
         if (alreadyUsed)
         {
             return CandidatePaymentVerification.Fail(
-                "This payment has already been used to complete a registration.");
+                "This payment has already been used.");
         }
 
         verification.Gateway = GatewayPayPal;
@@ -543,7 +898,7 @@ public sealed class CandidateMembershipPaymentService
             TransactionId = Guid.NewGuid(),
             UserId = user.UserId,
             CandidateId = profile.CandidateId,
-            TransactionType = "CandidateRegistration",
+            TransactionType = MembershipTransactionType,
             PackType = payment.Plan.PlanName,
             CreditQuantity = null,
             ValidityMonths = null,
@@ -613,17 +968,6 @@ public sealed class CandidateMembershipPaymentService
     // ════════════════════════════════════════════════════════════
     // Helpers
     // ════════════════════════════════════════════════════════════
-
-    private static string? ResolveBindingSecret(string? otpToken, string? accessToken)
-    {
-        if (!string.IsNullOrWhiteSpace(otpToken))
-            return otpToken.Trim();
-
-        if (!string.IsNullOrWhiteSpace(accessToken))
-            return accessToken.Trim();
-
-        return null;
-    }
 
     private static int ToMinor(decimal value) =>
         (int)Math.Round(value * 100, MidpointRounding.AwayFromZero);
@@ -695,8 +1039,8 @@ public sealed class CandidatePaymentProof
     public string? PayPalOrderId { get; init; }
 
     /// <summary>
-    /// The credential this registration presents (OTP token, or the Google/LinkedIn
-    /// access token). A PayPal order is only accepted if it was created for it.
+    /// The credential the PayPal order was bound to (see MembershipBindingSecret).
+    /// A PayPal order is only accepted if it was created for it.
     /// </summary>
     public string BindingSecret { get; init; } = string.Empty;
 }

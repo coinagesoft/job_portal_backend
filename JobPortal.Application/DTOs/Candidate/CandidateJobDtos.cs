@@ -610,6 +610,12 @@ public class ApplyJobResponseDto
     public bool Success { get; set; }
     public string Message { get; set; } = string.Empty;
 
+    // True when the application was refused only because the candidate has not yet
+    // paid the registration fee. The frontend should open the payment popup and,
+    // once /api/candidate/membership/activate succeeds, submit the application again.
+    // The API answers this case with HTTP 402.
+    public bool PaymentRequired { get; set; }
+
     public Guid? ApplicationId { get; set; }
     public Guid? JobId { get; set; }
     public string? ApplicationStatus { get; set; }

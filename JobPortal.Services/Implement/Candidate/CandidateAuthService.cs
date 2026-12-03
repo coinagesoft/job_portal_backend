@@ -33,15 +33,10 @@ public class CandidateAuthService : ICandidateAuthService
 
     private readonly ICouponValidationService _couponValidationService;
     private readonly IConfiguration _config;
-    private readonly CandidateMembershipPaymentService _payments;
 
     private const int ResendCooldownSeconds = 30;
 
     private const int MaxOtpAttempts = 5;
-
-    // Default pricing region for the candidate membership fee when the
-    // caller doesn't specify one — this flow is currently India-focused.
-    private const string DefaultCandidateMembershipRegion = "in";
 
     public CandidateAuthService(
         AppDbContext context,
@@ -51,7 +46,6 @@ public class CandidateAuthService : ICandidateAuthService
          IConfiguration config,
            ICouponValidationService couponValidationService,
         IMembershipPlanService membershipPlanService,
-        CandidateMembershipPaymentService payments,
         ILogger<CandidateAuthService> logger)
     {
         _context = context;
@@ -62,35 +56,6 @@ public class CandidateAuthService : ICandidateAuthService
         _couponValidationService = couponValidationService;
         _twilioOtpService = twilioOtpService;
         _membershipPlanService = membershipPlanService;
-        _payments = payments;
-    }
-
-    // Resolves the active candidate membership plan to charge: prefers
-    // an exact region match, falls back to the "in" (India) default
-    // region, and finally to any active Candidate plan if neither
-    // region has one configured yet. Returns null if the admin hasn't
-    // configured any active candidate membership plan at all.
-    private async Task<JobPortal.Application.DTOs.Admin.MembershipPlan.MembershipPlanResponseDto?> ResolveCandidateMembershipPlanAsync(string? region)
-    {
-        var normalizedRegion = string.IsNullOrWhiteSpace(region)
-            ? DefaultCandidateMembershipRegion
-            : region.Trim().ToLowerInvariant();
-
-        var regionPlans = await _membershipPlanService.GetActivePlansAsync(PlanType.Candidate, normalizedRegion);
-        var plan = regionPlans.OrderBy(p => p.Price).FirstOrDefault();
-        if (plan != null)
-            return plan;
-
-        if (normalizedRegion != DefaultCandidateMembershipRegion)
-        {
-            var defaultRegionPlans = await _membershipPlanService.GetActivePlansAsync(PlanType.Candidate, DefaultCandidateMembershipRegion);
-            plan = defaultRegionPlans.OrderBy(p => p.Price).FirstOrDefault();
-            if (plan != null)
-                return plan;
-        }
-
-        var anyPlans = await _membershipPlanService.GetActivePlansAsync(PlanType.Candidate, null);
-        return anyPlans.OrderBy(p => p.Price).FirstOrDefault();
     }
 
     // =====================================================
@@ -128,27 +93,6 @@ public class CandidateAuthService : ICandidateAuthService
             {
                 return Fail(
                     "OTP verification required.");
-            }
-
-            // ============================================================
-            // 3. PAYMENT DETAILS REQUIRED
-            // ============================================================
-
-            // India pays with Razorpay (order id + payment id + signature),
-            // everywhere else with PayPal (captured order id). Which one is
-            // valid, the amount, the currency and replay protection are all
-            // verified server-side in step 6.
-            var hasPayPalPayment =
-                !string.IsNullOrWhiteSpace(request.PayPalOrderId);
-
-            var hasRazorpayPayment =
-                !string.IsNullOrWhiteSpace(request.RazorpayPaymentId) &&
-                !string.IsNullOrWhiteSpace(request.RazorpayOrderId) &&
-                !string.IsNullOrWhiteSpace(request.RazorpaySignature);
-
-            if (!hasPayPalPayment && !hasRazorpayPayment)
-            {
-                return Fail("Payment verification failed.");
             }
 
             // ============================================================
@@ -192,11 +136,12 @@ public class CandidateAuthService : ICandidateAuthService
             }
 
             // ============================================================
-            // 6. CREATE USER ID
+            // 6. CREATE USER
             // ============================================================
 
-            // We generate the UserId now so that the coupon validation
-            // can correctly enforce the PerUserLimit.
+            // Registration is free: the account starts Unpaid and the candidate
+            // pays the membership fee later, when they first apply for a job
+            // (see CandidateMembershipPaymentService).
             var user = new User
             {
                 UserId = Guid.NewGuid(),
@@ -220,41 +165,12 @@ public class CandidateAuthService : ICandidateAuthService
 
                 KycStatus = KycStatus.Pending,
 
-                PaymentStatus = PaymentStatus.Paid,
+                PaymentStatus = PaymentStatus.Unpaid,
 
                 CreatedAt = DateTime.UtcNow,
 
                 UpdatedAt = DateTime.UtcNow
             };
-
-            // ============================================================
-            // 7. VERIFY THE PAYMENT (Razorpay or PayPal)
-            // ============================================================
-
-            // IMPORTANT:
-            // Never trust the price from the frontend. The plan, coupon,
-            // amount and currency are re-derived from the database and
-            // checked against what the gateway says was actually paid.
-            // The UserId exists at this point, so a coupon's PerUserLimit
-            // can be checked correctly.
-            var payment = await _payments.VerifyPaymentAsync(
-                new CandidatePaymentProof
-                {
-                    PlanId = request.PlanId,
-                    CouponCode = request.CouponCode,
-                    RazorpayOrderId = request.RazorpayOrderId,
-                    RazorpayPaymentId = request.RazorpayPaymentId,
-                    RazorpaySignature = request.RazorpaySignature,
-                    PayPalOrderId = request.PayPalOrderId,
-                    // A PayPal order is bound to the OTP token it was created for.
-                    BindingSecret = request.OtpToken
-                },
-                user.UserId);
-
-            if (!payment.Success)
-            {
-                return Fail(payment.Message);
-            }
 
             // ============================================================
             // 8. ADD USER TO EF CONTEXT
@@ -280,13 +196,8 @@ public class CandidateAuthService : ICandidateAuthService
 
                 AvailabilityStatus = "Available",
 
-                IsMember = true,
-
-                MembershipPlanId =
-                    payment.Plan.PlanId,
-
-                MembershipPurchasedAt =
-                    DateTime.UtcNow,
+                // Not a member yet: the fee is taken when they first apply for a job.
+                IsMember = false,
 
                 CreatedAt =
                     DateTime.UtcNow,
@@ -296,43 +207,6 @@ public class CandidateAuthService : ICandidateAuthService
             };
 
             _context.CandidateProfiles.Add(profile);
-
-            // ============================================================
-            // 10. BEGIN DATABASE TRANSACTION
-            // ============================================================
-
-            // Everything from here must succeed together:
-            //
-            // User
-            // CandidateProfile
-            // PaymentTransaction
-            // CouponRedemption
-            // Coupon UsedCount
-            // Invoice
-            // OTP consumption
-            //
-            // Otherwise everything is rolled back.
-            await using var dbTransaction =
-                await _context.Database.BeginTransactionAsync();
-
-            // ============================================================
-            // 11. RECORD PAYMENT, COUPON REDEMPTION AND INVOICE
-            // ============================================================
-
-            // Also atomically consumes the coupon's usage and generates the
-            // invoice number (PostgreSQL advisory lock, hence the open
-            // transaction above).
-            var recordError = await _payments.RecordPaymentAsync(
-                user,
-                profile,
-                payment);
-
-            if (recordError != null)
-            {
-                await dbTransaction.RollbackAsync();
-
-                return Fail(recordError);
-            }
 
             // ============================================================
             // 12. CONSUME OTP TOKEN
@@ -345,13 +219,9 @@ public class CandidateAuthService : ICandidateAuthService
             // 13. SAVE EVERYTHING
             // ============================================================
 
+            // One SaveChanges = one database transaction: User, CandidateProfile
+            // and the OTP consumption succeed or fail together.
             await _context.SaveChangesAsync();
-
-            // ============================================================
-            // 14. COMMIT DATABASE TRANSACTION
-            // ============================================================
-
-            await dbTransaction.CommitAsync();
 
             // ============================================================
             // 15. GENERATE JWT
@@ -913,182 +783,6 @@ public class CandidateAuthService : ICandidateAuthService
 
     }
 
-
-    public async Task<CreateCandidateOrderResponseDto> CreateOrderAsync(
-        CreateCandidateOrderRequestDto request)
-    {
-        try
-        {
-            // ------------------------------------------------------------
-            // 1. Resolve active Candidate membership plan
-            // ------------------------------------------------------------
-            var plan = await ResolveCandidateMembershipPlanAsync(request.Region);
-
-            if (plan == null)
-            {
-                return new CreateCandidateOrderResponseDto
-                {
-                    Success = false,
-                    Message = "Candidate membership is not available right now. Please try again later."
-                };
-            }
-
-            if (plan.Price <= 0)
-            {
-                return new CreateCandidateOrderResponseDto
-                {
-                    Success = false,
-                    Message = "This membership plan doesn't require payment."
-                };
-            }
-
-            // ------------------------------------------------------------
-            // 2. Original plan amount
-            // ------------------------------------------------------------
-            var originalAmount = plan.Price;
-
-            decimal discountAmount = 0;
-            decimal finalAmount = originalAmount;
-            Guid? couponId = null;
-            string? appliedCouponCode = null;
-
-            // ------------------------------------------------------------
-            // 3. Validate coupon if supplied
-            // ------------------------------------------------------------
-            if (!string.IsNullOrWhiteSpace(request.CouponCode))
-            {
-                var couponValidationRequest = new ValidateCouponRequestDto
-                {
-                    Code = request.CouponCode.Trim(),
-                    PlanType = PlanType.Candidate,
-                    PlanId = plan.PlanId,
-                    Region = string.IsNullOrWhiteSpace(request.Region)
-                        ? "in"
-                        : request.Region.Trim().ToLowerInvariant()
-                };
-
-                var couponResult = await _couponValidationService
-                    .ValidateCouponAsync(
-                        couponValidationRequest,
-                        Guid.Empty);
-
-                if (!couponResult.IsValid)
-                {
-                    return new CreateCandidateOrderResponseDto
-                    {
-                        Success = false,
-                        PlanId = plan.PlanId,
-                        PlanName = plan.PlanName,
-                        Amount = originalAmount,
-                        Currency = "INR",
-                        Message = couponResult.Message
-                    };
-                }
-
-                discountAmount = couponResult.DiscountAmount;
-                finalAmount = couponResult.FinalAmount;
-                couponId = couponResult.CouponId;
-                appliedCouponCode = couponResult.CouponCode;
-            }
-
-            // ------------------------------------------------------------
-            // 4. Final amount must still be valid
-            // ------------------------------------------------------------
-            if (finalAmount <= 0)
-            {
-                return new CreateCandidateOrderResponseDto
-                {
-                    Success = false,
-                    PlanId = plan.PlanId,
-                    PlanName = plan.PlanName,
-                    Amount = originalAmount,
-                    DiscountAmount = discountAmount,
-                    FinalAmount = finalAmount,
-                    Currency = "INR",
-                    CouponCode = appliedCouponCode,
-                    Message = "The final payment amount must be greater than zero."
-                };
-            }
-
-            // ------------------------------------------------------------
-            // 5. Convert final amount to paise
-            // ------------------------------------------------------------
-            var amountPaise = (int)Math.Round(
-                finalAmount * 100,
-                MidpointRounding.AwayFromZero);
-
-            var client = new RazorpayClient(
-                _config["Razorpay:KeyId"],
-                _config["Razorpay:KeySecret"]);
-
-            // ------------------------------------------------------------
-            // 6. Create Razorpay order using FINAL discounted amount
-            // ------------------------------------------------------------
-            var options = new Dictionary<string, object>
-        {
-            { "amount", amountPaise },
-            { "currency", "INR" },
-            { "receipt", $"CANDMEM-{plan.PlanId.ToString("N")[..12]}" }
-        };
-
-            Order order = client.Order.Create(options);
-
-            // ------------------------------------------------------------
-            // 7. Return order + coupon information
-            // ------------------------------------------------------------
-            return await Task.FromResult(
-                new CreateCandidateOrderResponseDto
-                {
-                    Success = true,
-
-                    OrderId = order["id"].ToString(),
-
-                    // Original plan amount
-                    Amount = originalAmount,
-
-                    // Original amount in paise
-                    AmountPaise = (int)Math.Round(
-                        originalAmount * 100,
-                        MidpointRounding.AwayFromZero),
-
-                    // Coupon discount
-                    DiscountAmount = discountAmount,
-
-                    DiscountAmountPaise = (int)Math.Round(
-                        discountAmount * 100,
-                        MidpointRounding.AwayFromZero),
-
-                    // Final amount actually charged by Razorpay
-                    FinalAmount = finalAmount,
-
-                    FinalAmountPaise = amountPaise,
-
-                    Currency = "INR",
-
-                    RazorpayKeyId =
-                        _config["Razorpay:KeyId"] ?? string.Empty,
-
-                    PlanId = plan.PlanId,
-                    PlanName = plan.PlanName,
-
-                    CouponCode = appliedCouponCode,
-
-                    Message = "Order created successfully."
-                });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(
-                ex,
-                "CreateOrder Error");
-
-            return new CreateCandidateOrderResponseDto
-            {
-                Success = false,
-                Message = "Payment gateway error. Please try again."
-            };
-        }
-    }
 
     // =====================================================
     // HELPERS

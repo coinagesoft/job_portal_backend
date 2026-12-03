@@ -16,7 +16,4 @@ public interface ICandidateAuthService
     Task<AuthResponseDto> VerifyOtpAsync(
         CandidateVerifyOtpRequestDto request,
         string ipAddress);
-
-    Task<CreateCandidateOrderResponseDto> CreateOrderAsync(
-    CreateCandidateOrderRequestDto request);
 }

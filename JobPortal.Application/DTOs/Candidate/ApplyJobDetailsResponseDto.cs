@@ -14,6 +14,12 @@ namespace JobPortal.Application.DTOs.Candidate
 
         public Guid JobId { get; set; }
 
+        // Registration-fee state, so the Apply button can open the payment popup
+        // straight away instead of waiting for the submit to be refused.
+        public bool IsMember { get; set; }
+
+        public bool PaymentRequired { get; set; }
+
         // Company
 
         public string? CompanyName { get; set; }

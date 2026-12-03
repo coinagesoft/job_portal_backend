@@ -17,13 +17,18 @@ public class CandidateJobService : ICandidateJobService
 {
     private readonly AppDbContext _context;
     private readonly ILogger<CandidateJobService> _logger;
+    private readonly CandidateMembershipPaymentService _membership;
 
     // Max items per page guard
 
-    public CandidateJobService(AppDbContext context, ILogger<CandidateJobService> logger)
+    public CandidateJobService(
+        AppDbContext context,
+        ILogger<CandidateJobService> logger,
+        CandidateMembershipPaymentService membership)
     {
         _context = context;
         _logger = logger;
+        _membership = membership;
     }
 
 
@@ -229,7 +234,7 @@ public class CandidateJobService : ICandidateJobService
                 CompanySize =
           employer.CompanySize?.ToString(),
 
-           
+
 
                 // Job
 
@@ -1247,6 +1252,8 @@ public class CandidateJobService : ICandidateJobService
             // Response
             //----------------------------------------------------
 
+            var isMember = await _membership.HasMembershipAsync(candidateId);
+
             return new ApplyJobDetailsResponseDto
             {
                 Success = true,
@@ -1254,6 +1261,10 @@ public class CandidateJobService : ICandidateJobService
                 Message = "Apply details fetched successfully.",
 
                 JobId = job.JobId,
+
+                IsMember = isMember,
+
+                PaymentRequired = !isMember,
 
                 CompanyName =
                     job.CompanyVisibility == CompanyVisibility.ShowName
@@ -1459,6 +1470,25 @@ public class CandidateJobService : ICandidateJobService
 
             if (alreadyApplied)
                 return ApplyFail("You have already applied to this job.");
+
+            //-----------------------------------------------------
+            // Registration fee (membership) gate
+            // Registration is free, but a candidate can only apply once
+            // the one-time registration fee has been paid. This is checked
+            // last so someone is only asked to pay when the application
+            // would otherwise go through (CV uploaded, trade matches, ...).
+            //-----------------------------------------------------
+
+            if (!await _membership.HasMembershipAsync(candidateId))
+            {
+                return new ApplyJobResponseDto
+                {
+                    Success = false,
+                    PaymentRequired = true,
+                    JobId = job.JobId,
+                    Message = "Please complete your registration payment to apply for this job."
+                };
+            }
 
             //-----------------------------------------------------
             // Screening Answers (Optional)

@@ -2,6 +2,8 @@
 
 namespace JobPortal.Application.DTOs.Candidate.Auth;
 
+// Registration is free. The membership fee is collected later, when the candidate
+// first applies for a job (see /api/candidate/membership/*).
 public class CandidateRegisterRequestDto
 {
     [Required]
@@ -19,24 +21,5 @@ public class CandidateRegisterRequestDto
     public string? Email { get; set; }
 
     [Required]
-    public Guid PlanId { get; set; }
-
-    // Informational only: the server decides the gateway from the proof that was
-    // sent (PayPalOrderId => PayPal, otherwise Razorpay) and from the plan's region.
-    public string? PaymentGateway { get; set; }
-
-    public string? RazorpayPaymentId { get; set; }
-
-    public string? RazorpayOrderId { get; set; }
-
-    public string? RazorpaySignature { get; set; }
-
-    public string? PayPalOrderId { get; set; }
-
-    public string? PayPalCaptureId { get; set; }
-
-    [Required]
     public bool TermsAccepted { get; set; }
-
-    public string? CouponCode { get; set; }
 }
