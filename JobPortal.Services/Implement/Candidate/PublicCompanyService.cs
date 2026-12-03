@@ -177,23 +177,21 @@ public class PublicCompanyService : IPublicCompanyService
             }
             .Where(x => !string.IsNullOrWhiteSpace(x)));
 
+        bool isOffshore = job.LocationType == LocationType.Offshore;
+
+        string? jobCity = isOffshore ? null : job.OnshoreCity;
+        string? jobState = isOffshore ? null : job.OnshoreState;
+        string? jobCountry = isOffshore
+            ? (job.OffshoreCountry ?? job.Country)
+            : (job.OnshoreCountry ?? job.Country);
+
+        // Format: Country, State, City (offshore: Country, Region)
         var jobLocation =
-            job.LocationType == LocationType.Offshore
-                ? string.Join(", ",
-                    new[]
-                    {
-                job.OffshoreRegion,
-                job.OffshoreCountry
-                    }
-                    .Where(x => !string.IsNullOrWhiteSpace(x)))
-                : string.Join(", ",
-                    new[]
-                    {
-                job.OnshoreCity,
-                job.OnshoreState,
-                job.OnshoreCountry
-                    }
-                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+            string.Join(", ",
+                (isOffshore
+                    ? new[] { jobCountry, job.OffshoreRegion }
+                    : new[] { jobCountry, jobState, jobCity })
+                .Where(x => !string.IsNullOrWhiteSpace(x)));
 
         int? aiMatch = null;
         bool isSaved = false;
@@ -276,7 +274,7 @@ public class PublicCompanyService : IPublicCompanyService
 
             Department = job.Department,
 
-            IndustryType = employer?.IndustryType,
+            IndustryType = job.IndustryType,
 
             EmploymentType = job.EmploymentType.ToString(),
 
@@ -286,6 +284,12 @@ public class PublicCompanyService : IPublicCompanyService
 
 
             JobLocation = jobLocation,
+
+            City = jobCity,
+
+            State = jobState,
+
+            Country = jobCountry,
 
             LocationType = job.LocationType.ToString(),
 
@@ -1812,7 +1816,7 @@ public class PublicCompanyService : IPublicCompanyService
             Department = job.Department,
 
             IndustryType =
-    job.EmployerProfile?.IndustryType,
+                job.IndustryType,
 
             LocationType =
                 job.LocationType.ToString(),
@@ -1920,17 +1924,22 @@ public class PublicCompanyService : IPublicCompanyService
                 $"{job.ExperienceMinYears}-{job.ExperienceMaxYears} Years";
         }
 
+        bool isOffshore = job.LocationType == LocationType.Offshore;
+
+        string? jobCity = isOffshore ? null : job.OnshoreCity;
+        string? jobState = isOffshore ? null : job.OnshoreState;
+        string? jobCountry = isOffshore
+            ? (job.OffshoreCountry ?? job.Country)
+            : (job.OnshoreCountry ?? job.Country);
+
+        // Format: Country, State, City
         string jobLocation =
-            job.LocationType == LocationType.Offshore
-                ? job.OffshoreRegion ?? "Offshore"
-                : string.Join(", ",
-                    new[]
-                    {
-                job.OnshoreCity,
-                job.OnshoreState
-                    }
-                    .Where(x =>
-                        !string.IsNullOrWhiteSpace(x)));
+            string.Join(", ",
+                new[] { jobCountry, jobState, jobCity }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+
+        if (isOffshore && string.IsNullOrWhiteSpace(jobLocation))
+            jobLocation = job.OffshoreRegion ?? "Offshore";
 
         string companyLocation =
             string.Join(", ",
@@ -1972,10 +1981,17 @@ job.CompanyVisibility == CompanyVisibility.ShowName
             JobType =
                 job.JobType,
             IndustryType =
-                job.EmployerProfile?.IndustryType,
+                job.IndustryType,
             Tags = job.Tags ?? new List<string>(),
             EducationRequired = job.EducationRequired,
             JobLocation = jobLocation,
+
+            // Job's own location (not the company's)
+            City = jobCity,
+
+            State = jobState,
+
+            Country = jobCountry,
 
             CompanyLocation = companyLocation,
 
@@ -2184,22 +2200,24 @@ job.CompanyVisibility == CompanyVisibility.ShowName
 
     private static string GetJobLocation(JobPosting job)
     {
+        // Format: Country, State, City
         if (job.LocationType == LocationType.Offshore)
         {
-            return string.Join(", ",
-                new[]
-                {
-                job.OffshoreRegion,
-                job.OffshoreCountry
-                }
-                .Where(x => !string.IsNullOrWhiteSpace(x)));
+            var offshore = string.Join(", ",
+                new[] { job.OffshoreCountry ?? job.Country }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+
+            return string.IsNullOrWhiteSpace(offshore)
+                ? job.OffshoreRegion ?? "Offshore"
+                : offshore;
         }
 
         return string.Join(", ",
             new[]
             {
-            job.OnshoreCity,
-            job.OnshoreState
+            job.OnshoreCountry ?? job.Country,
+            job.OnshoreState,
+            job.OnshoreCity
             }
             .Where(x => !string.IsNullOrWhiteSpace(x)));
     }

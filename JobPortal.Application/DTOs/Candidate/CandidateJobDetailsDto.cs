@@ -47,6 +47,11 @@ namespace JobPortal.Application.DTOs.Candidate
         public string JobType { get; set; } = string.Empty;
 
         public string? JobLocation { get; set; }
+
+        // Job work-location parts (of the job, NOT the company)
+        public string? City { get; set; }
+        public string? State { get; set; }
+        public string? Country { get; set; }
         public string LocationType { get; set; } = string.Empty;
 
         public string SalaryRange { get; set; } = string.Empty;

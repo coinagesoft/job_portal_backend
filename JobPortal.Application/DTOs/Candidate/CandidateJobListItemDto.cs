@@ -27,7 +27,7 @@ namespace JobPortal.Application.DTOs.Candidate
         public string? Department { get; set; }
         // NEW
         public string? IndustryType { get; set; }
-        
+
         public string? LocationType { get; set; }
         public List<string> Tags { get; set; } = new();
 
@@ -40,6 +40,13 @@ namespace JobPortal.Application.DTOs.Candidate
         public string JobType { get; set; } = string.Empty;
 
         public string JobLocation { get; set; } = string.Empty;
+
+        // Job work-location parts (of the job, NOT the company)
+        public string? City { get; set; }
+
+        public string? State { get; set; }
+
+        public string? Country { get; set; }
 
         public string CompanyLocation { get; set; } = string.Empty;
 

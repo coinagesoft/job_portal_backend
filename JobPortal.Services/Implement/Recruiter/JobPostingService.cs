@@ -839,11 +839,7 @@ namespace JobPortal.Services.Implement.Recruiter
 
                 if (request.LocationType == LocationType.Onshore)
                 {
-                    if (string.IsNullOrWhiteSpace(request.OnshoreCity))
-                        return Fail("City is required for onshore jobs.");
-
-                    if (string.IsNullOrWhiteSpace(request.OnshoreState))
-                        return Fail("State is required for onshore jobs.");
+                    // City and State are optional for onshore jobs.
 
                     if (string.IsNullOrWhiteSpace(request.OnshoreCountry))
                         return Fail("Country is required for onshore jobs.");
@@ -872,8 +868,12 @@ namespace JobPortal.Services.Implement.Recruiter
                 if (request.LocationType == LocationType.Onshore)
                 {
                     job.WorkAddressLine = request.WorkAddressLine?.Trim();
-                    job.OnshoreCity = request.OnshoreCity?.Trim();
-                    job.OnshoreState = request.OnshoreState?.Trim();
+                    job.OnshoreCity = string.IsNullOrWhiteSpace(request.OnshoreCity)
+                        ? null
+                        : request.OnshoreCity.Trim();
+                    job.OnshoreState = string.IsNullOrWhiteSpace(request.OnshoreState)
+                        ? null
+                        : request.OnshoreState.Trim();
                     job.OnshoreCountry = request.OnshoreCountry?.Trim();
                     job.OnshorePincode = request.OnshorePincode?.Trim();
 
