@@ -27,6 +27,9 @@ namespace JobPortal.Application.DTOs.Recruiter.CandidateProfile
 
         public string? CurrentState { get; set; }
 
+        /// <summary>Live location as "City, State", auto-synced from the candidate's device. Null if never shared. Not gated by unlock.</summary>
+        public string? CurrentLocationAddress { get; set; }
+
         public string AvailabilityStatus { get; set; } = string.Empty;
 
         /// <summary>When a not-available candidate expects to be available (e.g. "1 Month"). Null when available now.</summary>

@@ -788,6 +788,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.CurrentLongitude).HasColumnName("current_longitude");
             e.Property(x => x.LocationPermissionGranted).HasColumnName("location_permission_granted");
             e.Property(x => x.LocationUpdatedAt).HasColumnName("location_updated_at");
+            e.Property(x => x.CurrentLocationAddress).HasColumnName("current_location_address").HasMaxLength(300);
             e.HasOne(x => x.User).WithOne()
              .HasForeignKey<CandidateProfile>(x => x.UserId)
              .OnDelete(DeleteBehavior.Restrict);

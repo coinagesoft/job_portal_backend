@@ -67,6 +67,9 @@ public class CandidateProfile
     public double? CurrentLongitude { get; set; }
     public bool LocationPermissionGranted { get; set; } = false;
     public DateTime? LocationUpdatedAt { get; set; }
+    // Human-readable area label (suburb, city, state, country) resolved from the
+    // coordinates. Shown to recruiters; no street-level detail is stored.
+    public string? CurrentLocationAddress { get; set; }
 
     // ===========================
     // Candidate lifetime membership (the one-time ₹100-style fee taken

@@ -147,6 +147,11 @@ namespace JobPortal.Services.Implement.Recruiter
                             CurrentState =
                                 candidate.CurrentState,
 
+                            CurrentLocationAddress =
+                                candidate.LocationPermissionGranted
+                                    ? candidate.CurrentLocationAddress
+                                    : null,
+
                             AvailabilityStatus =
                                 candidate.AvailabilityStatus,
 

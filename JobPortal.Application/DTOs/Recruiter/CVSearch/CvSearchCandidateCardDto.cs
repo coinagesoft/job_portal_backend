@@ -31,6 +31,12 @@ namespace JobPortal.Application.DTOs.Recruiter.CVSearch
 
         public string? CurrentState { get; set; }
 
+        /// <summary>Live location as "City, State" from the candidate's device. Null if never shared. Shown on the card before unlock.</summary>
+        public string? CurrentLocation { get; set; }
+
+        /// <summary>Candidate's profile completion, 0-100. Shown on the card to recruiters.</summary>
+        public int ProfileCompletionPct { get; set; }
+
         public string AvailabilityStatus { get; set; } = string.Empty;
 
         /// <summary>When a not-available candidate expects to be available (e.g. "1 Month"). Null when available now.</summary>

@@ -57,22 +57,27 @@ public class CandidateAvailabilityController : ControllerBase
 [ApiController]
 [Route("api/candidate/profile")]
 [Produces("application/json")]
+[Microsoft.AspNetCore.Authorization.Authorize(Roles = "Candidate")]
 public class CandidateLocationController : ControllerBase
 {
     private readonly ICandidateLocationService _service;
     public CandidateLocationController(ICandidateLocationService service) => _service = service;
 
+    // The login token stores the candidate id in the "CandidateId" claim.
+    // (NameIdentifier is the user id, so it must not be used as a fallback.)
     private Guid GetCandidateId()
     {
-        var claim = User.FindFirstValue("candidateId") ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var claim = User.FindFirstValue("CandidateId") ?? User.FindFirstValue("candidateId");
         return Guid.TryParse(claim, out var id) ? id : Guid.Empty;
     }
 
     [HttpGet("location")]
     [ProducesResponseType(typeof(CandidateLocationResponseDto), 200)]
-    public async Task<IActionResult> GetLocation([FromQuery] Guid? candidateId = null)
+    public async Task<IActionResult> GetLocation()
     {
-        var id = candidateId ?? GetCandidateId();
+        // Identity always comes from the JWT; a candidateId query value is ignored
+        // so one candidate cannot read or overwrite another's location.
+        var id = GetCandidateId();
         if (id == Guid.Empty) return BadRequest(new { message = "Unable to resolve candidate identity." });
         var result = await _service.GetLocationAsync(id);
         return result.Success ? Ok(result) : NotFound(result);
@@ -85,10 +90,10 @@ public class CandidateLocationController : ControllerBase
     [HttpPut("location")]
     [ProducesResponseType(typeof(CandidateLocationResponseDto), 200)]
     public async Task<IActionResult> UpdateLocation(
-        [FromBody] UpdateCandidateLocationRequestDto request, [FromQuery] Guid? candidateId = null)
+        [FromBody] UpdateCandidateLocationRequestDto request)
     {
         if (!ModelState.IsValid) return BadRequest(ModelState);
-        var id = candidateId ?? GetCandidateId();
+        var id = GetCandidateId();
         if (id == Guid.Empty) return BadRequest(new { message = "Unable to resolve candidate identity." });
         var result = await _service.UpdateLocationAsync(id, request);
         return result.Success ? Ok(result) : BadRequest(result);

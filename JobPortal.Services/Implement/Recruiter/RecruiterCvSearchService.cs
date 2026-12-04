@@ -436,6 +436,14 @@ namespace JobPortal.Services.Implement.Recruiter
                         CurrentState =
                             candidate.CurrentState,
 
+                        CurrentLocation =
+                            candidate.LocationPermissionGranted
+                                ? candidate.CurrentLocationAddress
+                                : null,
+
+                        ProfileCompletionPct =
+                            candidate.ProfileCompletionPct,
+
                         ExpectedSalary =
                             candidate.PreferredSalary,
 
@@ -767,6 +775,14 @@ namespace JobPortal.Services.Implement.Recruiter
 
                         CurrentState =
                             candidate.CurrentState,
+
+                        CurrentLocation =
+                            candidate.LocationPermissionGranted
+                                ? candidate.CurrentLocationAddress
+                                : null,
+
+                        ProfileCompletionPct =
+                            candidate.ProfileCompletionPct,
 
                         ExpectedSalary =
                             candidate.PreferredSalary,

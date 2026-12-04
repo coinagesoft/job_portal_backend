@@ -909,6 +909,11 @@ namespace JobPortal.Infrastructure.Migrations
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("last_applied_at");
 
+                b.Property<string>("CurrentLocationAddress")
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)")
+                    .HasColumnName("current_location_address");
+
                 b.Property<bool>("LocationPermissionGranted")
                     .HasColumnType("boolean")
                     .HasColumnName("location_permission_granted");
