@@ -29,6 +29,7 @@ namespace JobPortal.Services.Implement.Candidate
         private readonly ITwilioOtpService _twilioOtpService;
         private readonly IConfiguration _config;
         private readonly IHttpClientFactory _httpClientFactory;
+        private readonly CandidateMembershipPaymentService _membershipPayments;
         private const int OtpExpiryMinutes = 10;
         private const int ResendCooldownSeconds = 60;
         private const int MaxOtpAttempts = 5;
@@ -39,6 +40,7 @@ namespace JobPortal.Services.Implement.Candidate
             ITwilioOtpService twilioOtpService,
             IConfiguration config,
             IHttpClientFactory httpClientFactory,
+            CandidateMembershipPaymentService membershipPayments,
             ILogger<CandidateRegistrationService> logger)
         {
             _context = context;
@@ -48,10 +50,15 @@ namespace JobPortal.Services.Implement.Candidate
             _config = config;
             _twilioOtpService = twilioOtpService;
             _httpClientFactory = httpClientFactory;
+            _membershipPayments = membershipPayments;
         }
 
-        public async Task<AuthResponseDto> GoogleRegisterAsync(CandidateGoogleRegisterRequestDto request, string ipAddress)
+        public async Task<AuthResponseDto> GoogleRegisterAsync(CandidateGoogleRegisterRequestDto request, string ipAddress, VisitorCountryResult? visitor = null)
         {
+            // Payment is OPTIONAL: with proof attached the candidate is created as a member,
+            // without it the fee is collected later, on the first job application.
+            var paymentAttached = request.Payment?.HasProof == true;
+
             try
             {
                 if (!request.TermsAccepted)
@@ -92,6 +99,27 @@ namespace JobPortal.Services.Implement.Candidate
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
+                CandidatePaymentVerification? payment = null;
+
+                if (paymentAttached)
+                {
+                    // The access token the registrant already holds binds a PayPal order to
+                    // this registration. Nothing is written if the payment does not verify.
+                    payment = await _membershipPayments.VerifyRegistrationPaymentAsync(
+                        request.Payment!,
+                        request.AccessToken,
+                        visitor,
+                        user.UserId);
+
+                    if (!payment.Success)
+                        return AuthFail(payment.Message);
+                }
+
+                // User, profile, payment, coupon and invoice succeed or fail together.
+                await using var dbTransaction = payment != null
+                    ? await _context.Database.BeginTransactionAsync()
+                    : null;
+
                 _context.Users.Add(user);
 
                 var profile = new JobPortal.Domain.Entities.CandidateProfile
@@ -109,13 +137,30 @@ namespace JobPortal.Services.Implement.Candidate
                 };
                 _context.CandidateProfiles.Add(profile);
 
-                // One SaveChanges = one database transaction: user and profile are created together.
+                if (payment != null)
+                {
+                    var recordError = await _membershipPayments.RecordRegistrationPaymentAsync(user, profile, payment);
+
+                    if (recordError != null)
+                    {
+                        await dbTransaction!.RollbackAsync();
+                        return AuthFail(recordError);
+                    }
+                }
+
+                // One SaveChanges = one database transaction: user and profile (and the payment, if any) are created together.
                 await _context.SaveChangesAsync();
+
+                if (dbTransaction != null)
+                    await dbTransaction.CommitAsync();
                 var (token, _) = await _jwtService.GenerateTokenAsync(user.UserId, user.UserType.ToString(), user.MobileNumber, candidateId: profile.CandidateId);
                 return new AuthResponseDto
                 {
                     Success = true,
-                    Message = "Registration successful.",
+                    Message = payment != null
+                        ? "Registration and payment successful."
+                        : "Registration successful.",
+                    IsMember = payment != null,
                     Token = token,
                     UserId = user.UserId,
                     UserType = user.UserType.ToString(),
@@ -126,11 +171,17 @@ namespace JobPortal.Services.Implement.Candidate
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Google register error. IP:{IP}", ipAddress);
-                return AuthFail("An error occurred. Please try again.");
+                return AuthFail(paymentAttached
+                    ? "We couldn't complete your registration. If money was deducted, please contact support with your payment reference."
+                    : "An error occurred. Please try again.");
             }
         }
-        public async Task<AuthResponseDto> LinkedInRegisterAsync(CandidateLinkedInRegisterRequestDto request, string ipAddress)
+        public async Task<AuthResponseDto> LinkedInRegisterAsync(CandidateLinkedInRegisterRequestDto request, string ipAddress, VisitorCountryResult? visitor = null)
         {
+            // Payment is OPTIONAL: with proof attached the candidate is created as a member,
+            // without it the fee is collected later, on the first job application.
+            var paymentAttached = request.Payment?.HasProof == true;
+
             try
             {
                 if (!request.TermsAccepted)
@@ -170,6 +221,27 @@ namespace JobPortal.Services.Implement.Candidate
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
+                CandidatePaymentVerification? payment = null;
+
+                if (paymentAttached)
+                {
+                    // The access token the registrant already holds binds a PayPal order to
+                    // this registration. Nothing is written if the payment does not verify.
+                    payment = await _membershipPayments.VerifyRegistrationPaymentAsync(
+                        request.Payment!,
+                        request.AccessToken,
+                        visitor,
+                        user.UserId);
+
+                    if (!payment.Success)
+                        return AuthFail(payment.Message);
+                }
+
+                // User, profile, payment, coupon and invoice succeed or fail together.
+                await using var dbTransaction = payment != null
+                    ? await _context.Database.BeginTransactionAsync()
+                    : null;
+
                 _context.Users.Add(user);
 
                 var profile = new JobPortal.Domain.Entities.CandidateProfile
@@ -187,14 +259,31 @@ namespace JobPortal.Services.Implement.Candidate
                 };
                 _context.CandidateProfiles.Add(profile);
 
-                // One SaveChanges = one database transaction: user and profile are created together.
+                if (payment != null)
+                {
+                    var recordError = await _membershipPayments.RecordRegistrationPaymentAsync(user, profile, payment);
+
+                    if (recordError != null)
+                    {
+                        await dbTransaction!.RollbackAsync();
+                        return AuthFail(recordError);
+                    }
+                }
+
+                // One SaveChanges = one database transaction: user and profile (and the payment, if any) are created together.
                 await _context.SaveChangesAsync();
+
+                if (dbTransaction != null)
+                    await dbTransaction.CommitAsync();
                 var (token, _) = await _jwtService.GenerateTokenAsync(user.UserId, user.UserType.ToString(), user.MobileNumber, candidateId: profile.CandidateId);
                 _logger.LogInformation("New candidate registered via LinkedIn - UserId:{Id} IP:{IP}", user.UserId, ipAddress);
                 return new AuthResponseDto
                 {
                     Success = true,
-                    Message = "Registration successful.",
+                    Message = payment != null
+                        ? "Registration and payment successful."
+                        : "Registration successful.",
+                    IsMember = payment != null,
                     Token = token,
                     UserId = user.UserId,
                     UserType = user.UserType.ToString(),
@@ -205,7 +294,9 @@ namespace JobPortal.Services.Implement.Candidate
             catch (Exception ex)
             {
                 _logger.LogError(ex, "LinkedIn register error. IP:{IP}", ipAddress);
-                return AuthFail("An error occurred. Please try again.");
+                return AuthFail(paymentAttached
+                    ? "We couldn't complete your registration. If money was deducted, please contact support with your payment reference."
+                    : "An error occurred. Please try again.");
             }
         }
         public async Task<SocialVerifyResponseDto> GoogleVerifyAsync(GoogleVerifyRequestDto request)

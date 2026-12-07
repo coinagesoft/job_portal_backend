@@ -2,8 +2,10 @@
 
 namespace JobPortal.Application.DTOs.Candidate.Auth;
 
-// Registration is free. The membership fee is collected later, when the candidate
-// first applies for a job (see /api/candidate/membership/*).
+// Registration can be free OR paid:
+//   - Payment omitted  -> free registration; the membership fee is collected later, when the
+//                         candidate first applies for a job (see /api/candidate/membership/*).
+//   - Payment supplied -> the fee is verified and the candidate is created as a member.
 public class CandidateRegisterRequestDto
 {
     [Required]
@@ -22,4 +24,7 @@ public class CandidateRegisterRequestDto
 
     [Required]
     public bool TermsAccepted { get; set; }
+
+    // Optional. See CandidateRegistrationPaymentDto.
+    public CandidateRegistrationPaymentDto? Payment { get; set; }
 }

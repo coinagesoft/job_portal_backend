@@ -13,4 +13,7 @@ public class CandidateRegisterResponseDto
     public string? UserName { get; set; }
 
     public string? RedirectTo { get; set; }
+
+    // True when a payment was verified during registration.
+    public bool IsMember { get; set; }
 }

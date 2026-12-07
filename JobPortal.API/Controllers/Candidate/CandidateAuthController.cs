@@ -18,12 +18,15 @@ public class CandidateAuthController : ControllerBase
     private readonly ICandidateAuthService _service;
     private readonly ILogger<CandidateAuthController> _logger;
     private readonly ICouponValidationService _couponValidationService;
+    private readonly VisitorCountryService _visitorCountry;
     public CandidateAuthController(
         ICandidateAuthService service,
           ICouponValidationService couponValidationService,
+        VisitorCountryService visitorCountry,
         ILogger<CandidateAuthController> logger)
     {
         _service = service;
+        _visitorCountry = visitorCountry;
         _couponValidationService = couponValidationService;
         _logger = logger;
     }
@@ -35,16 +38,29 @@ public class CandidateAuthController : ControllerBase
     [ProducesResponseType(typeof(CandidateRegisterResponseDto), 200)]
     [ProducesResponseType(400)]
     public async Task<IActionResult> Register(
-        [FromBody] CandidateRegisterRequestDto request)
+        [FromBody] CandidateRegisterRequestDto request,
+        CancellationToken cancellationToken)
     {
         try
         {
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
 
+            // Payment during registration is optional. Only look up the visitor's country
+            // (which decides the gateway and the plan) when a payment is attached.
+            VisitorCountryResult? visitor = null;
+
+            if (request.Payment?.HasProof == true)
+            {
+                visitor = await _visitorCountry.ResolveAsync(
+                    HttpContext.Connection.RemoteIpAddress,
+                    cancellationToken);
+            }
+
             var result = await _service.RegisterAsync(
                 request,
-                GetIp());
+                GetIp(),
+                visitor);
 
             return result.Success
                 ? Ok(result)

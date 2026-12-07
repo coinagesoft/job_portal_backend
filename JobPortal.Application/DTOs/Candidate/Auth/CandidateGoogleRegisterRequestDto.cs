@@ -2,8 +2,8 @@
 
 namespace JobPortal.Application.DTOs.Candidate.Auth
 {
-    // Registration is free. The membership fee is collected later, when the candidate
-    // first applies for a job (see /api/candidate/membership/*).
+    // Registration can be free OR paid: omit Payment for free registration (the fee is
+    // then collected on the first job application), or attach Payment to pay now.
     public class CandidateGoogleRegisterRequestDto
     {
         [Required]
@@ -16,5 +16,8 @@ namespace JobPortal.Application.DTOs.Candidate.Auth
         public string? CountryCode { get; set; }
 
         public bool TermsAccepted { get; set; }
+
+        // Optional. See CandidateRegistrationPaymentDto.
+        public CandidateRegistrationPaymentDto? Payment { get; set; }
     }
 }

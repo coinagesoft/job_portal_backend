@@ -27,6 +27,9 @@ public class AuthResponseDto
 
     public string? RedirectTo { get; set; }
 
+    // Candidate registration only: true when a payment was verified during registration.
+    public bool? IsMember { get; set; }
+
     public DateTime? ExpiresAt { get; set; }
 
     // True only when this login just reversed a pending soft-delete

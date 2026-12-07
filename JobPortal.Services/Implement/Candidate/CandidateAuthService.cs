@@ -29,6 +29,7 @@ public class CandidateAuthService : ICandidateAuthService
     private readonly ILogger<CandidateAuthService> _logger;
     private readonly ITwilioOtpService _twilioOtpService;
     private readonly IMembershipPlanService _membershipPlanService;
+    private readonly CandidateMembershipPaymentService _membershipPayments;
     private const int OtpExpiryMinutes = 10;
 
     private readonly ICouponValidationService _couponValidationService;
@@ -46,6 +47,7 @@ public class CandidateAuthService : ICandidateAuthService
          IConfiguration config,
            ICouponValidationService couponValidationService,
         IMembershipPlanService membershipPlanService,
+        CandidateMembershipPaymentService membershipPayments,
         ILogger<CandidateAuthService> logger)
     {
         _context = context;
@@ -56,6 +58,7 @@ public class CandidateAuthService : ICandidateAuthService
         _couponValidationService = couponValidationService;
         _twilioOtpService = twilioOtpService;
         _membershipPlanService = membershipPlanService;
+        _membershipPayments = membershipPayments;
     }
 
     // =====================================================
@@ -64,8 +67,14 @@ public class CandidateAuthService : ICandidateAuthService
 
     public async Task<CandidateRegisterResponseDto> RegisterAsync(
       CandidateRegisterRequestDto request,
-      string ipAddress)
+      string ipAddress,
+      VisitorCountryResult? visitor = null)
     {
+        // Registration is free by default. A payment is OPTIONAL: when proof is attached it
+        // is verified and the candidate is created already as a member; otherwise the fee is
+        // collected later, on the first job application.
+        var paymentAttached = request.Payment?.HasProof == true;
+
         try
         {
             // ============================================================
@@ -139,9 +148,10 @@ public class CandidateAuthService : ICandidateAuthService
             // 6. CREATE USER
             // ============================================================
 
-            // Registration is free: the account starts Unpaid and the candidate
-            // pays the membership fee later, when they first apply for a job
-            // (see CandidateMembershipPaymentService).
+            // Free registration: the account starts Unpaid and the candidate pays the
+            // membership fee later, when they first apply for a job (see
+            // CandidateMembershipPaymentService). If a payment is attached below, the
+            // account is created as Paid / member instead.
             var user = new User
             {
                 UserId = Guid.NewGuid(),
@@ -171,6 +181,37 @@ public class CandidateAuthService : ICandidateAuthService
 
                 UpdatedAt = DateTime.UtcNow
             };
+
+            // ============================================================
+            // 7. OPTIONAL PAYMENT: VERIFY BEFORE ANYTHING IS WRITTEN
+            // ============================================================
+
+            CandidatePaymentVerification? payment = null;
+
+            if (paymentAttached)
+            {
+                // Plan, price and gateway are re-derived on the server; the payment is
+                // checked against the gateway. If it does not verify, no account is created
+                // and the OTP token is left untouched, so the candidate can retry or
+                // continue with free registration.
+                payment = await _membershipPayments.VerifyRegistrationPaymentAsync(
+                    request.Payment!,
+                    request.OtpToken,
+                    visitor,
+                    user.UserId);
+
+                if (!payment.Success)
+                {
+                    return Fail(payment.Message);
+                }
+            }
+
+            // User, profile, payment, coupon, invoice and OTP consumption must succeed
+            // together. (null transaction = plain free registration: the single
+            // SaveChanges below is already atomic.)
+            await using var dbTransaction = payment != null
+                ? await _context.Database.BeginTransactionAsync()
+                : null;
 
             // ============================================================
             // 8. ADD USER TO EF CONTEXT
@@ -209,6 +250,26 @@ public class CandidateAuthService : ICandidateAuthService
             _context.CandidateProfiles.Add(profile);
 
             // ============================================================
+            // 11. OPTIONAL PAYMENT: RECORD IT AND ACTIVATE THE MEMBERSHIP
+            // ============================================================
+
+            if (payment != null)
+            {
+                var recordError =
+                    await _membershipPayments.RecordRegistrationPaymentAsync(
+                        user,
+                        profile,
+                        payment);
+
+                if (recordError != null)
+                {
+                    await dbTransaction!.RollbackAsync();
+
+                    return Fail(recordError);
+                }
+            }
+
+            // ============================================================
             // 12. CONSUME OTP TOKEN
             // ============================================================
 
@@ -222,6 +283,11 @@ public class CandidateAuthService : ICandidateAuthService
             // One SaveChanges = one database transaction: User, CandidateProfile
             // and the OTP consumption succeed or fail together.
             await _context.SaveChangesAsync();
+
+            if (dbTransaction != null)
+            {
+                await dbTransaction.CommitAsync();
+            }
 
             // ============================================================
             // 15. GENERATE JWT
@@ -254,19 +320,26 @@ public class CandidateAuthService : ICandidateAuthService
                 RedirectTo =
                     "/candidate/profile/setup",
 
+                IsMember = payment != null,
+
                 Message =
-                    "Registration successful. Please complete your profile."
+                    payment != null
+                        ? "Registration and payment successful. Please complete your profile."
+                        : "Registration successful. Please complete your profile."
             };
         }
         catch (Exception ex)
         {
             _logger.LogError(
                 ex,
-                "Candidate Registration Error. IP:{IP}",
-                ipAddress);
+                "Candidate Registration Error. IP:{IP} PaymentAttached:{Paid}",
+                ipAddress,
+                paymentAttached);
 
             return Fail(
-                "An error occurred while registering.");
+                paymentAttached
+                    ? "We couldn't complete your registration. If money was deducted, please contact support with your payment reference."
+                    : "An error occurred while registering.");
         }
     }
 

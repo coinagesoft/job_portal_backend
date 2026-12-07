@@ -1,5 +1,6 @@
 ﻿using JobPortal.Application.DTOs.Candidate.Auth;
 using JobPortal.Services.IImplement.ICandidate;
+using JobPortal.Services.Implement;
 using JobPortal.Services.Implement.Candidate;
 using Microsoft.AspNetCore.Mvc;
 
@@ -10,21 +11,37 @@ namespace JobPortal.API.Controllers.Candidate
     public class CandidateRegistrationController : ControllerBase
     {
         private readonly ICandidateRegistrationService _candidateRegistrationService;
+        private readonly VisitorCountryService _visitorCountry;
 
         public CandidateRegistrationController(
-            ICandidateRegistrationService candidateRegistrationService)
+            ICandidateRegistrationService candidateRegistrationService,
+            VisitorCountryService visitorCountry)
         {
             _candidateRegistrationService = candidateRegistrationService;
+            _visitorCountry = visitorCountry;
         }
+
+        // Payment is optional. Only look up the visitor's country (which decides the
+        // gateway and plan) when a payment is attached to the registration.
+        private async Task<VisitorCountryResult?> ResolveVisitorIfPayingAsync(
+            CandidateRegistrationPaymentDto? payment,
+            CancellationToken ct) =>
+            payment?.HasProof == true
+                ? await _visitorCountry.ResolveAsync(HttpContext.Connection.RemoteIpAddress, ct)
+                : null;
 
 
         [HttpPost("google")]
         public async Task<IActionResult> GoogleRegister(
-            CandidateGoogleRegisterRequestDto request)
+            CandidateGoogleRegisterRequestDto request,
+            CancellationToken cancellationToken)
         {
+            var visitor = await ResolveVisitorIfPayingAsync(request.Payment, cancellationToken);
+
             var result = await _candidateRegistrationService.GoogleRegisterAsync(
                 request,
-                HttpContext.Connection.RemoteIpAddress?.ToString() ?? "");
+                HttpContext.Connection.RemoteIpAddress?.ToString() ?? "",
+                visitor);
 
             return result.Success ? Ok(result) : BadRequest(result);
         }
@@ -34,11 +51,15 @@ namespace JobPortal.API.Controllers.Candidate
 
         [HttpPost("linkedin")]
         public async Task<IActionResult> LinkedInRegister(
-            CandidateLinkedInRegisterRequestDto request)
+            CandidateLinkedInRegisterRequestDto request,
+            CancellationToken cancellationToken)
         {
+            var visitor = await ResolveVisitorIfPayingAsync(request.Payment, cancellationToken);
+
             var result = await _candidateRegistrationService.LinkedInRegisterAsync(
                 request,
-                HttpContext.Connection.RemoteIpAddress?.ToString() ?? "");
+                HttpContext.Connection.RemoteIpAddress?.ToString() ?? "",
+                visitor);
 
             return result.Success ? Ok(result) : BadRequest(result);
         }
