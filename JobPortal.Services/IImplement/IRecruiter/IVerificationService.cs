@@ -1,4 +1,5 @@
 ﻿using JobPortal.Application.DTOs.Recruiter.CompanyProfile;
+using Microsoft.AspNetCore.Http;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -15,6 +16,15 @@ namespace JobPortal.Services.IImplement.IRecruiter
         Task<bool> UploadDocumentAsync(
             Guid employerId,
             UploadVerificationDocumentRequestDto request);
+
+        /// <summary>
+        /// Replaces the file of an existing verification document.
+        /// The document goes back to Pending for admin review.
+        /// </summary>
+        Task<ReuploadVerificationDocumentResult> ReuploadDocumentAsync(
+            Guid employerId,
+            Guid documentId,
+            IFormFile file);
 
         Task<List<DocumentViewResponseDto>> GetDocumentTypesAsync();
     }

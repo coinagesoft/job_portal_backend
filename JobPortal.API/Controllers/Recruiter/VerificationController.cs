@@ -97,6 +97,49 @@ namespace JobPortal.API.Controllers.Recruiter
         }
 
         /// <summary>
+        /// Re-upload (replace the file of) an already uploaded verification
+        /// document. The document returns to Pending for admin review.
+        /// </summary>
+        [HttpPut("{employerId:guid}/document/{documentId:guid}/reupload")]
+        [Consumes("multipart/form-data")]
+        public async Task<IActionResult> ReuploadDocument(
+            Guid employerId,
+            Guid documentId,
+            [FromForm] ReuploadVerificationDocumentRequestDto request)
+        {
+            // Same rule as the upload endpoint: only the account owner.
+            if (User.FindFirst("IsSubUser")?.Value == "true")
+            {
+                return StatusCode(403, new
+                {
+                    Success = false,
+                    Message = "You don't have permission to upload verification documents. Please contact your account owner."
+                });
+            }
+
+            var result = await _verificationService
+                .ReuploadDocumentAsync(
+                    employerId,
+                    documentId,
+                    request?.File!);
+
+            return result.Outcome switch
+            {
+                ReuploadVerificationDocumentOutcome.Success =>
+                    Ok(new { Success = true, result.Message }),
+
+                ReuploadVerificationDocumentOutcome.InvalidFile =>
+                    BadRequest(new { Success = false, result.Message }),
+
+                ReuploadVerificationDocumentOutcome.EmployerNotFound or
+                ReuploadVerificationDocumentOutcome.DocumentNotFound =>
+                    NotFound(new { Success = false, result.Message }),
+
+                _ => StatusCode(500, new { Success = false, result.Message })
+            };
+        }
+
+        /// <summary>
         /// View uploaded document
         /// </summary>
         [HttpGet("document-types")]

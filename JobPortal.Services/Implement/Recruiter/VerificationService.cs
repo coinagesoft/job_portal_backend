@@ -1106,6 +1106,228 @@ namespace JobPortal.Services.Implement.Recruiter
             }
         }
 
+        // ===================================================================
+        // RE-UPLOAD
+        // ===================================================================
+        //
+        // Replaces the file of an EXISTING verification document, identified
+        // by its DocumentId (works the same for Required, Optional,
+        // Requested-additional and custom "Other" documents).
+        //
+        //  * the new file is stored first; the old one is removed only after
+        //    the database update succeeded, so a failure never leaves the
+        //    recruiter without a document
+        //  * the document goes back to Pending (verification is reset)
+        //
+        // ===================================================================
+
+        private const long ReuploadMaxFileBytes = 5 * 1024 * 1024;
+
+        private static readonly string[] ReuploadAllowedExtensions =
+        {
+            ".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif",
+            ".bmp", ".tif", ".tiff", ".heic", ".heif"
+        };
+
+        public async Task<ReuploadVerificationDocumentResult> ReuploadDocumentAsync(
+            Guid employerId,
+            Guid documentId,
+            Microsoft.AspNetCore.Http.IFormFile file)
+        {
+            string? newPublicId = null;
+
+            try
+            {
+                // ---------------------------------------------------------
+                // VALIDATE FILE
+                // ---------------------------------------------------------
+
+                if (file == null || file.Length == 0)
+                {
+                    return ReuploadVerificationDocumentResult.Fail(
+                        ReuploadVerificationDocumentOutcome.InvalidFile,
+                        "Please select a file.");
+                }
+
+                if (file.Length > ReuploadMaxFileBytes)
+                {
+                    return ReuploadVerificationDocumentResult.Fail(
+                        ReuploadVerificationDocumentOutcome.InvalidFile,
+                        "File exceeds 5 MB limit.");
+                }
+
+                var extension = System.IO.Path
+                    .GetExtension(file.FileName ?? string.Empty)
+                    .ToLowerInvariant();
+
+                if (!ReuploadAllowedExtensions.Contains(extension))
+                {
+                    return ReuploadVerificationDocumentResult.Fail(
+                        ReuploadVerificationDocumentOutcome.InvalidFile,
+                        "Only PDF or image files (JPG, PNG, WEBP, etc.) are allowed.");
+                }
+
+
+                // ---------------------------------------------------------
+                // EMPLOYER + DOCUMENT (must belong to this employer)
+                // ---------------------------------------------------------
+
+                var employer = await _context.EmployerProfiles
+                    .FirstOrDefaultAsync(x => x.EmployerId == employerId);
+
+                if (employer == null)
+                {
+                    return ReuploadVerificationDocumentResult.Fail(
+                        ReuploadVerificationDocumentOutcome.EmployerNotFound,
+                        "Employer profile not found.");
+                }
+
+                var document = await _context.EmployerVerificationDocuments
+                    .FirstOrDefaultAsync(x =>
+                        x.DocumentId == documentId &&
+                        x.EmployerId == employerId &&
+                        !x.IsDeleted);
+
+                if (document == null)
+                {
+                    return ReuploadVerificationDocumentResult.Fail(
+                        ReuploadVerificationDocumentOutcome.DocumentNotFound,
+                        "Document not found.");
+                }
+
+                var oldPublicId = document.PublicId;
+
+
+                // ---------------------------------------------------------
+                // STORE NEW FILE
+                // ---------------------------------------------------------
+
+                var uploadResult = await _fileStorageService
+                    .UploadDocumentAsync(file, "verification-documents");
+
+                if (string.IsNullOrWhiteSpace(uploadResult?.Url))
+                {
+                    return ReuploadVerificationDocumentResult.Fail(
+                        ReuploadVerificationDocumentOutcome.Failed,
+                        "Failed to upload document.");
+                }
+
+                newPublicId = uploadResult.PublicId;
+
+
+                // ---------------------------------------------------------
+                // AI PARSING (best effort - never blocks the re-upload)
+                // ---------------------------------------------------------
+
+                GeminiCompanyDocumentParseResponse? parsed = null;
+
+                try
+                {
+                    parsed = await _geminiCompanyDocumentParserService
+                        .ParseDocumentAsync(file);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Gemini parsing failed during re-upload for {FileName}",
+                        file.FileName);
+                }
+
+
+                // ---------------------------------------------------------
+                // UPDATE DOCUMENT
+                // ---------------------------------------------------------
+
+                document.FileName = file.FileName ?? document.FileName;
+                document.FileUrl = uploadResult.Url;
+                document.PublicId = uploadResult.PublicId;
+                document.UploadedAt = DateTime.UtcNow;
+
+                document.DocumentNumber = parsed?.DocumentNumber;
+                document.IssuingAuthority = parsed?.IssuingAuthority;
+                document.IssueDate = parsed?.IssueDate;
+                document.ExpiryDate = parsed?.ExpiryDate;
+                document.DetectedDocumentType = parsed?.DocumentType;
+                document.ParsedDataJson = parsed?.ParsedData?.GetRawText();
+                document.AiConfidenceScore = parsed?.AiConfidenceScore;
+
+                // Reset verification - admin must review the new file
+                document.Status = VerificationDocumentStatus.Pending;
+                document.VerifiedAt = null;
+                document.VerifiedBy = null;
+                document.Remarks = null;
+
+
+                // Admin-requested document: mark the request as fulfilled again
+                if (document.RequestId.HasValue)
+                {
+                    var requestEntity = await _context.EmployerDocumentRequests
+                        .FirstOrDefaultAsync(x =>
+                            x.RequestId == document.RequestId.Value &&
+                            x.EmployerId == employerId);
+
+                    if (requestEntity != null &&
+                        requestEntity.Status != "Cancelled")
+                    {
+                        requestEntity.Status = "Uploaded";
+                    }
+                }
+
+                employer.UpdatedAt = DateTime.UtcNow;
+
+                await _context.SaveChangesAsync();
+
+
+                // ---------------------------------------------------------
+                // REMOVE OLD FILE (only after the DB update succeeded)
+                // ---------------------------------------------------------
+
+                if (!string.IsNullOrWhiteSpace(oldPublicId) &&
+                    oldPublicId != newPublicId)
+                {
+                    try
+                    {
+                        await _fileStorageService.DeleteAsync(oldPublicId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(
+                            ex,
+                            "Could not delete replaced verification file {PublicId}",
+                            oldPublicId);
+                    }
+                }
+
+                return ReuploadVerificationDocumentResult.Ok();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "ReuploadDocumentAsync error. EmployerId:{EmployerId} DocumentId:{DocumentId}",
+                    employerId,
+                    documentId);
+
+                // Don't leave an orphaned new file behind if saving failed
+                if (!string.IsNullOrWhiteSpace(newPublicId))
+                {
+                    try
+                    {
+                        await _fileStorageService.DeleteAsync(newPublicId);
+                    }
+                    catch
+                    {
+                        // best effort
+                    }
+                }
+
+                return ReuploadVerificationDocumentResult.Fail(
+                    ReuploadVerificationDocumentOutcome.Failed,
+                    "Could not re-upload the document. Please try again.");
+            }
+        }
+
         public async Task<List<DocumentViewResponseDto>> GetDocumentTypesAsync()
         {
             return await _context.VerificationDocumentMasters
