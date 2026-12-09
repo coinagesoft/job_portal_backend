@@ -817,7 +817,9 @@ public class CandidateDocumentService : ICandidateDocumentService
                              : PassportBackType;
 
             var shortId = candidateId.ToString("N").Substring(0, 8);
-            var fileName = $"{Slugify(documentType)}_{Slugify(profile.FullName)}_{shortId}";
+            // Unique per upload: a fixed name collided with the previous file of the same
+            // type/extension, so the post-save cleanup deleted the NEW file ("Document not found").
+            var fileName = $"{Slugify(documentType)}_{Slugify(profile.FullName)}_{shortId}_{Guid.NewGuid():N}";
 
             uploadResult = await _fileStorage.UploadDocumentAsync(
                 file,
@@ -1073,7 +1075,11 @@ public class CandidateDocumentService : ICandidateDocumentService
 
             // Clean up previous local files only after a successful save
             foreach (var old in existing)
-                await SafeDeleteUploadAsync(old.FilePublicId);
+            {
+                // Never delete the key the new upload just wrote to.
+                if (!string.Equals(old.FilePublicId, uploadResult?.PublicId, StringComparison.Ordinal))
+                    await SafeDeleteUploadAsync(old.FilePublicId);
+            }
 
             _logger.LogInformation(
                 "Document {Type} stored for Candidate {CandidateId} as '{FileName}'. DocumentId={DocumentId}",

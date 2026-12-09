@@ -49,6 +49,8 @@ namespace JobPortal.Application.DTOs.Admin
         public string Title { get; set; } = default!;
         public string Subtitle { get; set; } = "Document"; // no category source on CandidateDocument — see note below
         public string Url { get; set; } = default!;
+        // API path the admin UI fetches (with the admin token) to view the file in-page.
+        public string ViewPath { get; set; } = string.Empty;
         public string UploadedOn { get; set; } = default!;
         public string VerificationStatus { get; set; } = default!;
     }

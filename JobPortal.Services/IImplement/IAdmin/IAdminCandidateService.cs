@@ -14,6 +14,8 @@ namespace JobPortal.Services.IImplement.IAdmin
         Task<List<AdminCandidateListItemDto>> GetCandidatesAsync();
         Task<AdminCandidateDetailDto?> GetCandidateDetailAsync(Guid candidateId);
 
+        Task<(byte[] Bytes, string ContentType)?> GetCandidateDocumentFileAsync(Guid candidateId, Guid documentId);
+
         Task<bool> UpdateAccountStatusAsync(Guid candidateId, UpdateAccountStatusRequestDto request, AdminAuditContext audit);
     }
 }

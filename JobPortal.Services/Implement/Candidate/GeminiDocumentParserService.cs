@@ -100,6 +100,23 @@ Return format:
 """;
 
         // ── Request body ──────────────────────────────────────────────
+        // Gemini 2.5 Flash models "think" before answering by default, which adds
+        // seconds of latency. OCR / field extraction needs no reasoning, so switch it
+        // off (budget 0). Only sent for 2.5 flash / flash-lite, which accept 0.
+        var supportsNoThinking =
+            model.Contains("2.5", StringComparison.OrdinalIgnoreCase) &&
+            model.Contains("flash", StringComparison.OrdinalIgnoreCase);
+
+        var generationConfig = new Dictionary<string, object>
+        {
+            ["temperature"] = 0.1,
+            ["topP"] = 0.95,
+            ["maxOutputTokens"] = 8192,
+            ["responseMimeType"] = "application/json"
+        };
+        if (supportsNoThinking)
+            generationConfig["thinkingConfig"] = new { thinkingBudget = 0 };
+
         var requestBody = new
         {
             contents = new object[]
@@ -120,13 +137,7 @@ Return format:
                     }
                 }
             },
-            generationConfig = new
-            {
-                temperature = 0.1,
-                topP = 0.95,
-                maxOutputTokens = 8192,
-                responseMimeType = "application/json"
-            }
+            generationConfig
         };
 
         var json = JsonSerializer.Serialize(requestBody);

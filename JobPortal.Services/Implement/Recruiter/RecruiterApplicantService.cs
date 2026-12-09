@@ -394,8 +394,7 @@ namespace JobPortal.Services.Implement.Recruiter
                             PassoutYear =
                                 x.PassoutYear,
 
-                            CertificateUrl =
-                                x.CertificateUrl
+                            CertificateUrl = null // storage URL never exposed
                         })
                     .ToList(),
 

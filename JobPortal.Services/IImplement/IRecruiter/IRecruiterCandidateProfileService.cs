@@ -14,6 +14,11 @@ namespace JobPortal.Services.IImplement.IRecruiter
         Guid candidateId,
         Guid? jobId = null);
 
+        Task<(byte[] Bytes, string ContentType)?> GetEducationCertificateFileAsync(
+                Guid employerId,
+                Guid candidateId,
+                Guid educationId);
+
         Task<CandidateUnlockStatusResponseDto> GetUnlockStatusAsync(
                 Guid employerId,
                 Guid candidateId);

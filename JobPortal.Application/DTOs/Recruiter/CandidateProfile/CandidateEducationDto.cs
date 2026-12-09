@@ -19,5 +19,9 @@ namespace JobPortal.Application.DTOs.Recruiter.CandidateProfile
         public bool IsAiVerified { get; set; }
 
         public string? CertificateUrl { get; set; }
+
+        // True only for an unlocked candidate who has a certificate; the file is read via the
+        // recruiter-protected .../certificate/view endpoint, never by URL.
+        public bool HasCertificate { get; set; }
     }
 }
