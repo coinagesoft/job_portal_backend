@@ -30,6 +30,15 @@ public class UploadDocumentResponse
     /// <summary>True only when the parsed name matched the candidate's profile name.</summary>
     public bool NameMatched { get; set; }
 
+    /// <summary>Passports only: "front", "back" or "both" (both pages in one image).</summary>
+    public string? PassportSide { get; set; }
+
+    /// <summary>Passports only: false while one page (front or back) is still missing.</summary>
+    public bool? PassportComplete { get; set; }
+
+    /// <summary>What is still needed, e.g. "Passport back page". Null when nothing is missing.</summary>
+    public string? MissingParts { get; set; }
+
     /// <summary>Full parsed field set from the OCR parser.</summary>
     public JsonElement? ParsedData { get; set; }
 }

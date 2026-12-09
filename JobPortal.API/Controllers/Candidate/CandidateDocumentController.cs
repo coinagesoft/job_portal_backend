@@ -154,6 +154,36 @@ public class CandidateDocumentController : ControllerBase
     }
 
     // ════════════════════════════════════════════════
+    // GET /api/candidate/profile/documents/{documentId}/view
+    //
+    // The ONLY way to read a stored document. Requires the candidate's JWT;
+    // the candidate id comes from the token (never from the query string), so
+    // a candidate can only open their own files. The storage URL is never
+    // returned to the browser, and the response is inline + non-cacheable.
+    // ════════════════════════════════════════════════
+    [HttpGet("{documentId:guid}/view")]
+    [Authorize]
+    public async Task<IActionResult> ViewDocument(Guid documentId)
+    {
+        var claim = User.Claims
+            .FirstOrDefault(x => x.Type.Equals("CandidateId", StringComparison.OrdinalIgnoreCase))
+            ?.Value;
+
+        if (!Guid.TryParse(claim, out var id) || id == Guid.Empty)
+            return Forbid();
+
+        var file = await _docService.GetDocumentFileAsync(id, documentId);
+        if (file == null)
+            return NotFound(new { success = false, message = "Document not found." });
+
+        Response.Headers["Cache-Control"] = "private, no-store";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        Response.Headers["Content-Disposition"] = "inline";
+
+        return File(file.Value.Bytes, file.Value.ContentType);
+    }
+
+    // ════════════════════════════════════════════════
     // DELETE /api/candidate/profile/documents/{documentId}
     // ════════════════════════════════════════════════
     [HttpDelete("{documentId:guid}")]

@@ -69,7 +69,23 @@ The uploaded file can be:
 Tasks:
 1. Detect document type.
 2. Extract every visible field.
-3. Return ONLY a valid JSON object — no markdown, no explanation.
+3. Always include a "name" key inside "fields" containing the full name of the
+   person the document was issued to (the holder / candidate / student), exactly
+   as printed, in English letters. On Indian marksheets and certificates the
+   name is often printed surname-first (e.g. "Babar Shivraj Rajendra") — keep
+   it exactly as printed, do NOT reorder it.
+   IMPORTANT: if the holder's own name is NOT printed on this page (for example
+   the last/address page of a passport, which only lists relatives), set "name"
+   to an empty string. NEVER put a father's, mother's or spouse's name in "name".
+   Instead extract them as "fatherName", "motherName" and "spouseName".
+4. If the document is a passport, also include in "fields":
+   - "passportNumber": the passport number (on the last page it is the number
+     printed under the barcode),
+   - "passportPage": "front" if only the photo/holder page is visible, "back" if
+     only the father/mother/spouse/address page is visible, or "both" if both
+     pages are visible in the same image,
+   - "surname" and "givenNames" when the holder page is visible.
+5. Return ONLY a valid JSON object — no markdown, no explanation.
 
 Return format:
 {
@@ -79,7 +95,7 @@ Return format:
   "documentType": 0,
   "ocr": 0
 },
-  "fields": {}
+  "fields": { "name": "" }
 }
 """;
 

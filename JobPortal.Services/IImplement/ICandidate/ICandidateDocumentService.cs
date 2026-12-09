@@ -20,6 +20,15 @@ public interface ICandidateDocumentService
     Task<List<JobPortal.Application.DTOs.Candidate.CandidateUploadedDocumentDto>> GetUploadedDocumentsAsync(
         Guid candidateId);
 
+    /// <summary>
+    /// Returns the bytes + content type of one of the candidate's own stored
+    /// documents, or null if it doesn't exist / isn't theirs. The storage URL
+    /// is never exposed — the file can only be read through this method.
+    /// </summary>
+    Task<(byte[] Bytes, string ContentType)?> GetDocumentFileAsync(
+        Guid candidateId,
+        Guid documentId);
+
     /// <summary>Deletes one stored document (DB row + local file).</summary>
     Task<bool> DeleteUploadedDocumentAsync(
         Guid candidateId,

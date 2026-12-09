@@ -675,6 +675,109 @@ public class CandidateDocumentService : ICandidateDocumentService
             // 2. Extract the name from the parsed fields
             var parsedName = ExtractParsedName(parsed.ParsedData);
 
+            // Relatives printed on the document (father / mother / spouse).
+            var fatherName = GetRelativeName(parsed.ParsedData, "father", "legalguardian", "guardian");
+            var motherName = GetRelativeName(parsed.ParsedData, "mother");
+            var spouseName = GetRelativeName(parsed.ParsedData, "spouse", "husband", "wife");
+
+            // Guard: if the "name" we got is really a relative's name (e.g. the
+            // spouse on a passport's last page), it is NOT the holder's name.
+            if (!string.IsNullOrWhiteSpace(parsedName) &&
+                new[] { fatherName, motherName, spouseName }
+                    .Any(r => !string.IsNullOrWhiteSpace(r) &&
+                              NormalizeName(r) == NormalizeName(parsedName)))
+            {
+                parsedName = null;
+            }
+
+            // ── Passport handling: detect which page(s) the image contains ──
+            //   front → photo/holder page   back → father/spouse/address page
+            //   both  → one image containing both pages (stored as ONE document)
+            var isPassport = documentType.IndexOf("passport", StringComparison.OrdinalIgnoreCase) >= 0;
+            string? passportSide = null;
+            var verifiedByFatherName = false;
+
+            if (isPassport)
+            {
+                passportSide = DetectPassportSide(parsed.ParsedData, parsedName, fatherName);
+
+                var existingPassportDocs = await _context.CandidateDocuments
+                    .Where(d => d.CandidateId == candidateId && PassportDocTypes.Contains(d.DocumentType))
+                    .ToListAsync();
+
+                // Both pages must belong to the same passport. Compare against the
+                // page that this upload will NOT replace (if the candidate has it).
+                var keptType = passportSide == "front" ? PassportBackType
+                             : passportSide == "back" ? PassportFrontType
+                             : null;
+
+                var keptPage = keptType == null
+                    ? null
+                    : existingPassportDocs.FirstOrDefault(d => d.DocumentType == keptType);
+
+                if (keptPage != null &&
+                    !PassportNumbersMatch(
+                        GetPassportNumber(parsed.ParsedData),
+                        GetPassportNumberFromJson(keptPage.ParsedDataJson)))
+                {
+                    return new UploadDocumentResponse
+                    {
+                        Success = false,
+                        Message = "This page doesn't seem to belong to the same passport as the page you " +
+                                  "uploaded earlier (passport numbers differ). Please upload the matching page.",
+                        DocumentType = documentType,
+                        NameMatched = false,
+                        PassportSide = passportSide,
+                        ParsedData = parsed.ParsedData
+                    };
+                }
+
+                // Back page: no holder name is printed — verify via the father's name.
+                if (passportSide == "back")
+                {
+                    if (string.IsNullOrWhiteSpace(fatherName))
+                        return new UploadDocumentResponse
+                        {
+                            Success = false,
+                            Message = "We couldn't read the father's name on this passport page. " +
+                                      "Please upload a clearer photo of the back page.",
+                            DocumentType = documentType,
+                            NameMatched = false,
+                            PassportSide = passportSide,
+                            ParsedData = parsed.ParsedData
+                        };
+
+                    var knownNames = new List<string?> { profile.FullName };
+                    knownNames.AddRange(existingPassportDocs.Select(d => d.ParsedName));
+                    knownNames.AddRange(await _context.CandidateDocuments
+                        .Where(d => d.CandidateId == candidateId && d.ParsedName != null)
+                        .Select(d => d.ParsedName)
+                        .ToListAsync());
+
+                    if (!FatherNameMatchesCandidate(fatherName, knownNames))
+                    {
+                        _logger.LogWarning(
+                            "Passport father-name mismatch for Candidate {CandidateId}. Father='{Father}', Profile='{Profile}'",
+                            candidateId, fatherName, profile.FullName);
+
+                        return new UploadDocumentResponse
+                        {
+                            Success = false,
+                            Message =
+                                $"The father's name on this passport page (\"{fatherName}\") does not match your " +
+                                $"profile (\"{profile.FullName}\"). Please upload your own passport.",
+                            DocumentType = documentType,
+                            NameMatched = false,
+                            PassportSide = passportSide,
+                            ParsedData = parsed.ParsedData
+                        };
+                    }
+
+                    parsedName = profile.FullName;      // stored as the verified holder
+                    verifiedByFatherName = true;
+                }
+            }
+
             if (string.IsNullOrWhiteSpace(parsedName))
                 return new UploadDocumentResponse
                 {
@@ -686,7 +789,7 @@ public class CandidateDocumentService : ICandidateDocumentService
                 };
 
             // 3. Verify parsed name == candidate profile name
-            if (!NamesMatch(profile.FullName, parsedName))
+            if (!verifiedByFatherName && !NamesMatch(profile.FullName, parsedName))
             {
                 _logger.LogWarning(
                     "Document name mismatch for Candidate {CandidateId} ({Type}). Profile='{Profile}', Parsed='{Parsed}'",
@@ -706,6 +809,13 @@ public class CandidateDocumentService : ICandidateDocumentService
             }
 
 
+            // Passport pages are stored under a page-specific type:
+            //   "Passport" = front+back in one image, "Passport (Front)", "Passport (Back)".
+            if (isPassport)
+                documentType = passportSide == "both" ? PassportBothType
+                             : passportSide == "front" ? PassportFrontType
+                             : PassportBackType;
+
             var shortId = candidateId.ToString("N").Substring(0, 8);
             var fileName = $"{Slugify(documentType)}_{Slugify(profile.FullName)}_{shortId}";
 
@@ -715,11 +825,49 @@ public class CandidateDocumentService : ICandidateDocumentService
                 fileName);
 
             // 5. Replace any existing document of the same (detected) type
+            var replacedTypes = !isPassport
+                ? new[] { documentType! }
+                : passportSide == "both"
+                    ? PassportDocTypes
+                    : passportSide == "front"
+                        ? new[] { PassportFrontType, PassportBothType }
+                        : new[] { PassportBackType, PassportBothType };
+
             var existing = await _context.CandidateDocuments
-                .Where(d => d.CandidateId == candidateId && d.DocumentType == documentType)
+                .Where(d => d.CandidateId == candidateId && replacedTypes.Contains(d.DocumentType))
                 .ToListAsync();
 
             var now = DateTime.UtcNow;
+
+            // Passport is complete once the FRONT page is present (alone, or inside a
+            // front+back image). The back page is OPTIONAL. A lone back page is not
+            // enough: it stays Pending until the front is uploaded.
+            var passportComplete = false;
+            CandidateDocument? otherPage = null;
+
+            if (isPassport)
+            {
+                if (passportSide == "both")
+                {
+                    passportComplete = true;
+                }
+                else
+                {
+                    var otherType = passportSide == "front" ? PassportBackType : PassportFrontType;
+                    otherPage = await _context.CandidateDocuments
+                        .FirstOrDefaultAsync(d => d.CandidateId == candidateId && d.DocumentType == otherType);
+
+                    // front upload → complete on its own (back optional);
+                    // back upload  → complete only if the front already exists.
+                    passportComplete = passportSide == "front" || otherPage != null;
+
+                    if (passportComplete && otherPage != null)
+                    {
+                        otherPage.VerificationStatus = "Verified";
+                        otherPage.UpdatedAt = now;
+                    }
+                }
+            }
 
             var doc = new CandidateDocument
             {
@@ -732,7 +880,8 @@ public class CandidateDocumentService : ICandidateDocumentService
                 ParsedDataJson = parsed.ParsedData.HasValue
                     ? parsed.ParsedData.Value.GetRawText()
                     : parsed.RawResponse,
-                VerificationStatus = "Verified",
+                // A lone passport page stays "Pending" until the other page arrives.
+                VerificationStatus = isPassport && !passportComplete ? "Pending" : "Verified",
                 UploadedAt = now,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -809,31 +958,65 @@ public class CandidateDocumentService : ICandidateDocumentService
                 // Audit
                 kyc.UpdatedAt = now;
             }
-            if (documentType.Equals("Passport", StringComparison.OrdinalIgnoreCase))
+            if (isPassport)
             {
                 var passport = await _context.PassportVerifications
                     .FirstOrDefaultAsync(x => x.CandidateId == candidateId);
 
-                if (passport == null)
+                if (!passportComplete)
                 {
-                    passport = new PassportVerification
-                    {
-                        VerificationId = Guid.NewGuid(),
-                        CandidateId = candidateId,
-                        CreatedAt = now
-                    };
-
-                    _context.PassportVerifications.Add(passport);
+                    // Incomplete passport: drop any stale verification row that
+                    // pointed at a page we just replaced.
+                    if (passport != null)
+                        _context.PassportVerifications.Remove(passport);
                 }
+                else
+                {
+                    if (passport == null)
+                    {
+                        passport = new PassportVerification
+                        {
+                            VerificationId = Guid.NewGuid(),
+                            CandidateId = candidateId,
+                            CreatedAt = now
+                        };
 
-                passport.FrontImageUrl = uploadResult.Url;
-                passport.FrontPublicId = uploadResult.PublicId;
+                        _context.PassportVerifications.Add(passport);
+                    }
 
-                passport.AiExtractedName = parsedName;
-                passport.AiConfidenceScore = parsed.AiConfidenceScore;
-                passport.AdminDecision = "Verified";
-                passport.IsImportedToProfile = false;
-                passport.UpdatedAt = now;
+                    if (passportSide == "both")
+                    {
+                        passport.FrontImageUrl = uploadResult.Url;
+                        passport.FrontPublicId = uploadResult.PublicId;
+                        passport.BackImageUrl = null;
+                        passport.BackPublicId = null;
+                    }
+                    else if (passportSide == "front")
+                    {
+                        passport.FrontImageUrl = uploadResult.Url;
+                        passport.FrontPublicId = uploadResult.PublicId;
+                        passport.BackImageUrl = otherPage?.FileUrl;       // optional
+                        passport.BackPublicId = otherPage?.FilePublicId;
+                    }
+                    else // back
+                    {
+                        passport.FrontImageUrl = otherPage!.FileUrl;
+                        passport.FrontPublicId = otherPage.FilePublicId;
+                        passport.BackImageUrl = uploadResult.Url;
+                        passport.BackPublicId = uploadResult.PublicId;
+                    }
+
+                    passport.AiExtractedName = passportSide == "back"
+                        ? (otherPage?.ParsedName ?? parsedName)
+                        : parsedName;
+                    passport.AiExtractedPassportNumber =
+                        GetPassportNumber(parsed.ParsedData)
+                        ?? GetPassportNumberFromJson(otherPage?.ParsedDataJson);
+                    passport.AiConfidenceScore = parsed.AiConfidenceScore;
+                    passport.AdminDecision = "Verified";
+                    passport.IsImportedToProfile = false;
+                    passport.UpdatedAt = now;
+                }
             }
 
             if (existing.Count > 0)
@@ -899,12 +1082,25 @@ public class CandidateDocumentService : ICandidateDocumentService
             return new UploadDocumentResponse
             {
                 Success = true,
-                Message = $"{documentType} uploaded and verified successfully.",
+                Message = !isPassport
+                    ? $"{documentType} uploaded and verified successfully."
+                    : passportSide == "both"
+                        ? "Passport (front & back) uploaded and verified successfully."
+                        : passportSide == "front"
+                            ? "Passport front page uploaded and verified successfully. Adding the back page is optional."
+                            : passportComplete
+                                ? "Passport back page added. Your passport is verified."
+                                : "Passport back page uploaded. Please upload the FRONT page of your passport to complete verification.",
                 DocumentId = doc.DocumentId,
                 DocumentType = documentType,
-                FileUrl = doc.FileUrl,
+                FileUrl = null,   // storage URL is never exposed to the client
                 ParsedName = parsedName,
                 NameMatched = true,
+                PassportSide = passportSide,
+                PassportComplete = isPassport ? passportComplete : (bool?)null,
+                MissingParts = isPassport && !passportComplete
+                    ? "Passport front page"
+                    : null,
                 ParsedData = parsed.ParsedData
             };
         }
@@ -1025,6 +1221,20 @@ public class CandidateDocumentService : ICandidateDocumentService
             }
         }
 
+        // Passport front: separate surname + given name(s) fields.
+        var surname = GetFirstStringProperty(element, "surname", "Surname", "sur_name", "Sur Name");
+        var given = GetFirstStringProperty(element, "givenNames", "givenName", "given_names",
+            "given_name", "Given Names", "Given Name(s)", "given name(s)", "givenname");
+        if (!string.IsNullOrWhiteSpace(surname) && !string.IsNullOrWhiteSpace(given))
+            return $"{given} {surname}";
+
+        // Gemini's "fields" object is free-form, so a marksheet can come back
+        // as e.g. "candidateFullName" / "Candidate's Full Name (Surname First)".
+        // Scan any key that looks like the holder's own name before giving up.
+        var scanned = FindHolderNameByScan(element);
+        if (!string.IsNullOrWhiteSpace(scanned))
+            return scanned;
+
         // If full name is unavailable, combine individual name fields.
         var firstName = GetFirstStringProperty(element,
             "FirstName",
@@ -1060,6 +1270,188 @@ public class CandidateDocumentService : ICandidateDocumentService
         return string.IsNullOrWhiteSpace(combinedName)
             ? null
             : combinedName;
+    }
+
+    private const string PassportBothType = "Passport";
+    private const string PassportFrontType = "Passport (Front)";
+    private const string PassportBackType = "Passport (Back)";
+    private static readonly string[] PassportDocTypes =
+        { PassportBothType, PassportFrontType, PassportBackType };
+
+    /// <summary>
+    /// Which page(s) of a passport the image shows: "front", "back" or "both".
+    /// Decided from the content found (more reliable than the model's label);
+    /// the model's own "passportPage" label is only the tie-breaker.
+    /// </summary>
+    private static string DetectPassportSide(
+        System.Text.Json.JsonElement? data, string? holderName, string? fatherName)
+    {
+        var hasHolder =
+            !string.IsNullOrWhiteSpace(holderName) ||
+            !string.IsNullOrWhiteSpace(GetRelativeName(data, "surname", "givenname"));
+
+        var hasBack =
+            !string.IsNullOrWhiteSpace(fatherName) ||
+            !string.IsNullOrWhiteSpace(GetParsedField(data, "address", "file no", "fileno"));
+
+        if (hasHolder && hasBack) return "both";
+        if (hasHolder) return "front";
+        if (hasBack) return "back";
+
+        var declared = (GetRelativeName(data, "passportpage", "pagetype", "pageside") ?? "").ToLowerInvariant();
+        if (declared.Contains("both") || (declared.Contains("front") && declared.Contains("back"))) return "both";
+        if (declared.Contains("back")) return "back";
+        return "front";
+    }
+
+    private static string? GetPassportNumber(System.Text.Json.JsonElement? data)
+        => GetParsedField(data, "passportnumber", "passport number", "passportno", "passport no", "barcode");
+
+    private static string? GetPassportNumberFromJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            return GetPassportNumber(doc.RootElement.Clone());
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// True when the numbers agree, or one is unreadable. Tolerates up to 2
+    /// OCR character errors so a blurry photo doesn't reject a genuine passport.
+    /// </summary>
+    private static bool PassportNumbersMatch(string? a, string? b)
+    {
+        static string Clean(string? v) =>
+            new string((v ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+
+        var x = Clean(a);
+        var y = Clean(b);
+        if (x.Length < 6 || y.Length < 6) return true;      // can't judge → don't block
+
+        var d = new int[x.Length + 1, y.Length + 1];
+        for (var i = 0; i <= x.Length; i++) d[i, 0] = i;
+        for (var j = 0; j <= y.Length; j++) d[0, j] = j;
+        for (var i = 1; i <= x.Length; i++)
+            for (var j = 1; j <= y.Length; j++)
+                d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1),
+                                   d[i - 1, j - 1] + (x[i - 1] == y[j - 1] ? 0 : 1));
+
+        return d[x.Length, y.Length] <= 2;
+    }
+
+    /// <summary>Finds a relative's name by key fragment (e.g. "father"); keys are compared letters-only.</summary>
+    private static string? GetRelativeName(System.Text.Json.JsonElement? data, params string[] keyParts)
+    {
+        if (data is not { ValueKind: System.Text.Json.JsonValueKind.Object } el)
+            return null;
+
+        foreach (var prop in el.EnumerateObject())
+        {
+            if (prop.Value.ValueKind != System.Text.Json.JsonValueKind.String) continue;
+
+            var key = new string(prop.Name.ToLowerInvariant().Where(char.IsLetter).ToArray());
+            if (!keyParts.Any(key.Contains)) continue;
+
+            var text = prop.Value.GetString()?.Trim();
+            if (!string.IsNullOrWhiteSpace(text)) return text;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Father's-name check: the father's name must share at least one name part
+    /// (typically the surname, or the father's first name which is usually the
+    /// candidate's middle name) with the candidate's profile / verified-document names.
+    /// </summary>
+    private static bool FatherNameMatchesCandidate(string fatherName, IEnumerable<string?> knownNames)
+    {
+        var fatherTokens = NormalizeName(fatherName)
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(t => t.Length >= 3)
+            .ToHashSet();
+
+        if (fatherTokens.Count == 0) return false;
+
+        var candidateTokens = knownNames
+            .SelectMany(n => NormalizeName(n).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Where(t => t.Length >= 3)
+            .ToHashSet();
+
+        return fatherTokens.Any(candidateTokens.Contains);
+    }
+
+    // Key fragments that mean "a name, but NOT the document holder's name".
+    private static readonly string[] NonHolderNameKeyParts =
+    {
+        "mother", "father", "parent", "guardian", "spouse", "husband", "wife",
+        "school", "institut", "college", "board", "subject", "centre", "center",
+        "district", "exam", "authority", "issuer", "issuing", "place", "city",
+        "state", "country", "company", "employer", "organi", "file", "document",
+        "signator", "secretary", "principal", "registrar", "religion", "caste"
+    };
+
+    private static readonly string[] PreferredHolderKeyParts =
+        { "candidate", "student", "holder", "applicant", "full", "trainee" };
+
+    /// <summary>
+    /// Recursively scans parsed fields for a key containing "name" that is not
+    /// a parent/school/board name, preferring keys like candidateFullName.
+    /// </summary>
+    private static string? FindHolderNameByScan(System.Text.Json.JsonElement root)
+    {
+        string? best = null;
+        var bestScore = -1;
+
+        void Walk(System.Text.Json.JsonElement el, int depth)
+        {
+            if (depth > 4) return;
+
+            if (el.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var item in el.EnumerateArray())
+                    Walk(item, depth + 1);
+                return;
+            }
+
+            if (el.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+
+            foreach (var prop in el.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == System.Text.Json.JsonValueKind.Object ||
+                    prop.Value.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    Walk(prop.Value, depth + 1);
+                    continue;
+                }
+
+                if (prop.Value.ValueKind != System.Text.Json.JsonValueKind.String)
+                    continue;
+
+                var key = new string(prop.Name.ToLowerInvariant()
+                    .Where(char.IsLetter).ToArray());
+
+                if (!key.Contains("name")) continue;
+                if (NonHolderNameKeyParts.Any(key.Contains)) continue;
+
+                var text = prop.Value.GetString()?.Trim();
+                if (string.IsNullOrWhiteSpace(text) || text.Length < 2) continue;
+
+                var score = 1 + PreferredHolderKeyParts.Count(key.Contains) * 2;
+                score -= depth; // prefer top-level fields
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = text;
+                }
+            }
+        }
+
+        Walk(root, 0);
+        return best;
     }
 
     private static string? GetFirstStringProperty(
@@ -3162,12 +3554,44 @@ public class CandidateDocumentService : ICandidateDocumentService
             {
                 DocumentId = d.DocumentId,
                 DocumentType = d.DocumentType,
-                FileUrl = d.FileUrl,
+                FileUrl = null,   // storage URL is never exposed; view via /documents/{id}/view
                 ParsedName = d.ParsedName,
                 VerificationStatus = d.VerificationStatus,
                 UploadedAt = d.UploadedAt
             })
             .ToListAsync();
+    }
+
+    public async Task<(byte[] Bytes, string ContentType)?> GetDocumentFileAsync(
+        Guid candidateId,
+        Guid documentId)
+    {
+        // Ownership is enforced here: the row must belong to this candidate.
+        var doc = await _context.CandidateDocuments
+            .AsNoTracking()
+            .FirstOrDefaultAsync(d =>
+                d.DocumentId == documentId &&
+                d.CandidateId == candidateId);
+
+        if (doc == null || string.IsNullOrWhiteSpace(doc.FilePublicId))
+            return null;
+
+        var bytes = await _fileStorage.GetBytesAsync(doc.FilePublicId);
+        if (bytes == null || bytes.Length == 0)
+            return null;
+
+        var ext = Path.GetExtension(doc.FilePublicId).ToLowerInvariant();
+        var contentType = ext switch
+        {
+            ".pdf" => "application/pdf",
+            ".png" => "image/png",
+            ".jpg" => "image/jpeg",
+            ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            _ => "application/octet-stream"
+        };
+
+        return (bytes, contentType);
     }
 
     public async Task<bool> DeleteUploadedDocumentAsync(

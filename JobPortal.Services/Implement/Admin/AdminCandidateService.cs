@@ -7,6 +7,7 @@ using JobPortal.Domain.Enums.common;
 using JobPortal.Infrastructure.Extensions;
 using JobPortal.Infrastructure.Persistence;
 using JobPortal.Services.IImplement.IAdmin;
+using JobPortal.Services.IImplement.IRecruiter;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
@@ -21,10 +22,29 @@ namespace JobPortal.Services.Implement.Admin
     public class AdminCandidateService : IAdminCandidateService
     {
         private readonly AppDbContext _db; // rename to your actual DbContext class
+        private readonly IFileStorageService _fileStorage;
 
-        public AdminCandidateService(AppDbContext db)
+        public AdminCandidateService(AppDbContext db, IFileStorageService fileStorage)
         {
             _db = db;
+            _fileStorage = fileStorage;
+        }
+
+        public async Task<(byte[] Bytes, string ContentType)?> GetCandidateDocumentFileAsync(
+            Guid candidateId, Guid documentId)
+        {
+            var doc = await _db.CandidateDocuments
+                .AsNoTracking()
+                .FirstOrDefaultAsync(d => d.DocumentId == documentId && d.CandidateId == candidateId);
+
+            if (doc == null || string.IsNullOrWhiteSpace(doc.FilePublicId))
+                return null;
+
+            var bytes = await _fileStorage.GetBytesAsync(doc.FilePublicId);
+            if (bytes == null || bytes.Length == 0)
+                return null;
+
+            return (bytes, SecureFileTypes.ContentTypeFor(doc.FilePublicId));
         }
 
         public async Task<List<AdminCandidateListItemDto>> GetCandidatesAsync()
@@ -269,7 +289,11 @@ namespace JobPortal.Services.Implement.Admin
 
                         Title = d.DocumentType,
 
-                        Url = d.FileUrl,
+                        // Storage URL is never sent to the browser. The admin UI must
+                        // fetch ViewPath (with the admin token) and show it in-page.
+                        Url = string.Empty,
+
+                        ViewPath = $"/api/admin/candidates/{candidateId}/documents/{d.DocumentId}/view",
 
                         UploadedOn = d.UploadedAt.ToString(
                             "MMM d, yyyy",

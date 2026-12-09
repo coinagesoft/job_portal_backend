@@ -37,6 +37,21 @@ namespace JobPortal.API.Controllers.Admin
 
 
 
+        // GET /api/admin/candidates/{id}/documents/{documentId}/view
+        // Streams a candidate's stored document to an authenticated admin only.
+        // The storage URL is never exposed; show the result in-page (blob), not in a new tab.
+        [HttpGet("{id:guid}/documents/{documentId:guid}/view")]
+        public async Task<IActionResult> ViewCandidateDocument(Guid id, Guid documentId)
+        {
+            var file = await _adminCandidateService.GetCandidateDocumentFileAsync(id, documentId);
+            if (file == null) return NotFound(new { message = "Document not found." });
+
+            Response.Headers["Cache-Control"] = "private, no-store";
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
+            Response.Headers["Content-Disposition"] = "inline";
+            return File(file.Value.Bytes, file.Value.ContentType);
+        }
+
         // [SkipAuditLog]: UpdateAccountStatusAsync already writes its own
         // richer AuditLog entry, so the global AuditLogMiddleware is
         // skipped here to avoid a duplicate row.

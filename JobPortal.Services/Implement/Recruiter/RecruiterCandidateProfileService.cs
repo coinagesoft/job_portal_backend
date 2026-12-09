@@ -12,13 +12,52 @@ namespace JobPortal.Services.Implement.Recruiter
     {
         private readonly AppDbContext _context;
         private readonly IRankedCandidateService _rankedCandidateService;
+        private readonly IFileStorageService _fileStorage;
 
         public RecruiterCandidateProfileService(
             AppDbContext context,
-            IRankedCandidateService rankedCandidateService)
+            IRankedCandidateService rankedCandidateService,
+            IFileStorageService fileStorage)
         {
             _context = context;
             _rankedCandidateService = rankedCandidateService;
+            _fileStorage = fileStorage;
+        }
+
+        public async Task<(byte[] Bytes, string ContentType)?> GetEducationCertificateFileAsync(
+            Guid employerId,
+            Guid candidateId,
+            Guid educationId)
+        {
+            // Only after the recruiter has unlocked this candidate.
+            var unlocked = await _context.EmployerCandidateAccesses
+                .AsNoTracking()
+                .AnyAsync(x =>
+                    x.EmployerId == employerId &&
+                    x.CandidateId == candidateId &&
+                    x.IsActive &&
+                    x.ExpiresAt >= DateTime.UtcNow);
+
+            if (!unlocked) return null;
+
+            var edu = await _context.CandidateEducations
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x =>
+                    x.EducationId == educationId &&
+                    x.CandidateId == candidateId);
+
+            if (edu == null) return null;
+
+            var key = !string.IsNullOrWhiteSpace(edu.CertificatePublicId)
+                ? edu.CertificatePublicId
+                : SecureFileTypes.KeyFromUrl(edu.CertificateUrl);
+
+            if (string.IsNullOrWhiteSpace(key)) return null;
+
+            var bytes = await _fileStorage.GetBytesAsync(key);
+            if (bytes == null || bytes.Length == 0) return null;
+
+            return (bytes, SecureFileTypes.ContentTypeFor(key));
         }
 
         public async Task<RecruiterCandidateProfileResponseDto?>
@@ -268,10 +307,13 @@ namespace JobPortal.Services.Implement.Recruiter
                                 IsAiVerified =
                                     x.IsAiVerified,
 
-                                CertificateUrl =
-                                    isUnlocked
-                                        ? x.CertificateUrl
-                                        : null
+                                // Storage URL is never exposed; the recruiter views the
+                                // file through GET .../education/{id}/certificate/view.
+                                CertificateUrl = null,
+
+                                HasCertificate =
+                                    isUnlocked &&
+                                    !string.IsNullOrWhiteSpace(x.CertificateUrl)
                             })
                         .ToList(),
 

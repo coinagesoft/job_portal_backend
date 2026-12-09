@@ -26,5 +26,11 @@ namespace JobPortal.Services.IImplement.IRecruiter
             string contentType);
 
         Task DeleteAsync(string? filePath);
+
+        /// <summary>
+        /// Reads a stored file's bytes by key. Default: not supported (null);
+        /// S3FileStorageService overrides it with its existing implementation.
+        /// </summary>
+        Task<byte[]?> GetBytesAsync(string keyOrFileName) => Task.FromResult<byte[]?>(null);
     }
 }
