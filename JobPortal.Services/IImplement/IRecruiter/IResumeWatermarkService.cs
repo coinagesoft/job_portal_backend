@@ -32,5 +32,21 @@ namespace JobPortal.Services.IImplement.IRecruiter
             string downloadedByLabel,
             Guid referenceId,
             DateTime downloadedAt);
+
+        /// <summary>
+        /// Builds ONE PDF: the watermarked CV first, followed by every
+        /// supplied candidate document (Aadhaar, Passport, certificates...)
+        /// one after another, in the order given. PDF documents are merged
+        /// as-is, JPG/PNG documents are wrapped into a page. Each document
+        /// page carries the same watermark footer plus its document label.
+        /// A document that cannot be read is skipped (logged) so one bad
+        /// file never blocks the whole download.
+        /// </summary>
+        Task<byte[]> AddWatermarkWithDocumentsAsync(
+            string cvFileUrl,
+            IReadOnlyList<(string Label, string FileUrl)> documents,
+            string downloadedByLabel,
+            Guid referenceId,
+            DateTime downloadedAt);
     }
 }

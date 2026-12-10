@@ -1519,14 +1519,20 @@ namespace JobPortal.Services.Implement.Recruiter
                 .Select(e => e.CompanyDisplayName)
                 .FirstOrDefaultAsync() ?? "Company";
 
+            // 3b. All documents the candidate uploaded (Aadhaar, Passport,
+            //     certificates...). They are appended after the CV, one by
+            //     one, inside the same PDF.
+            var documents = await LoadCandidateDocumentsForPdfAsync(candidateId);
+
             // 4. Build the watermarked PDF entirely in memory.
             //    Nothing is written to disk or storage — the bytes are
             //    streamed to the recruiter and then garbage-collected.
             byte[] bytes;
             try
             {
-                bytes = await _watermark.AddWatermarkAsync(
+                bytes = await _watermark.AddWatermarkWithDocumentsAsync(
                     cvFileUrl,
+                    documents,
                     companyName,
                     employerId,
                     DateTime.UtcNow);
@@ -1559,8 +1565,9 @@ namespace JobPortal.Services.Implement.Recruiter
 
                 try
                 {
-                    bytes = await _watermark.AddWatermarkAsync(
+                    bytes = await _watermark.AddWatermarkWithDocumentsAsync(
                         regenerated.GeneratedCvUrl,
+                        documents,
                         companyName,
                         employerId,
                         DateTime.UtcNow);
@@ -1592,8 +1599,32 @@ namespace JobPortal.Services.Implement.Recruiter
             {
                 Success = true,
                 FileBytes = bytes,
-                FileName = $"{safeName}_CV.pdf"
+                FileName = $"Vanshay_Jobbox_{safeName}_documents.pdf"
             };
+        }
+
+        // ────────────────────────────────────────────────────────────
+        // Candidate documents to append after the CV, oldest upload
+        // first. Label is a readable form of DocumentType ("Aadhaar",
+        // "Passport Front" ...) shown on each document page.
+        // ────────────────────────────────────────────────────────────
+        private async Task<IReadOnlyList<(string Label, string FileUrl)>> LoadCandidateDocumentsForPdfAsync(
+            Guid candidateId)
+        {
+            var docs = await _context.CandidateDocuments
+                .AsNoTracking()
+                .Where(d => d.CandidateId == candidateId && d.FileUrl != null && d.FileUrl != "")
+                .OrderBy(d => d.UploadedAt)
+                .Select(d => new { d.DocumentType, d.FileUrl })
+                .ToListAsync();
+
+            return docs
+                .Select(d => (
+                    Label: string.IsNullOrWhiteSpace(d.DocumentType)
+                        ? "Document"
+                        : d.DocumentType.Replace('_', ' ').Replace('-', ' ').Trim(),
+                    FileUrl: d.FileUrl))
+                .ToList();
         }
 
         private async Task<bool> HasCandidateAccessAsync(Guid employerId, Guid candidateId)

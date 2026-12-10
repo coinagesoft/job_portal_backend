@@ -13,6 +13,7 @@ using iText.Kernel.Font;
 using iText.Kernel.Geom;
 using iText.Kernel.Pdf;
 using iText.Kernel.Pdf.Canvas;
+using iText.Kernel.Utils;
 using iText.Layout;
 using iText.Layout.Element;
 using iText.Layout.Properties;
@@ -58,6 +59,68 @@ namespace JobPortal.Services.Implement.Recruiter
 
             // 2. Apply watermark in memory and return the result
             return ApplyWatermark(originalBytes, downloadedByLabel, referenceId, downloadedAt);
+        }
+
+        public async Task<byte[]> AddWatermarkWithDocumentsAsync(
+            string cvFileUrl,
+            IReadOnlyList<(string Label, string FileUrl)> documents,
+            string downloadedByLabel,
+            Guid referenceId,
+            DateTime downloadedAt)
+        {
+            // 1. CV first (any failure here propagates so the caller can
+            //    regenerate the Portal CV exactly as before)
+            var cvBytes = await AddWatermarkAsync(
+                cvFileUrl, downloadedByLabel, referenceId, downloadedAt);
+
+            if (documents == null || documents.Count == 0)
+                return cvBytes;
+
+            // 2. Prepare each document as a watermarked PDF; skip bad ones
+            var docPdfs = new List<byte[]>();
+
+            foreach (var (label, fileUrl) in documents)
+            {
+                try
+                {
+                    var raw = await ReadPdfBytesAsync(fileUrl);
+
+                    var pdfBytes = LooksLikePdf(raw)
+                        ? raw
+                        : ImageToPdf(raw, label);
+
+                    docPdfs.Add(ApplyWatermark(
+                        pdfBytes, downloadedByLabel, referenceId, downloadedAt, label));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Skipping document '{Label}' ({Url}) in combined CV download - could not be read/converted.",
+                        label, fileUrl);
+                }
+            }
+
+            if (docPdfs.Count == 0)
+                return cvBytes;
+
+            // 3. Merge: CV, then documents one by one
+            using var output = new MemoryStream();
+            using (var writer = new PdfWriter(output))
+            using (var merged = new PdfDocument(writer))
+            {
+                var merger = new PdfMerger(merged);
+
+                foreach (var bytes in new[] { cvBytes }.Concat(docPdfs))
+                {
+                    using var ms = new MemoryStream(bytes);
+                    using var reader = new PdfReader(ms);
+                    using var src = new PdfDocument(reader);
+                    merger.Merge(src, 1, src.GetNumberOfPages());
+                }
+            }
+
+            return output.ToArray();
         }
 
         // ────────────────────────────────────────────────────────────
@@ -109,7 +172,8 @@ namespace JobPortal.Services.Implement.Recruiter
             byte[] pdfBytes,
             string downloadedByLabel,
             Guid referenceId,
-            DateTime downloadedAt)
+            DateTime downloadedAt,
+            string? documentLabel = null)
         {
             using var inputStream = new MemoryStream(pdfBytes);
             using var outputStream = new MemoryStream();
@@ -129,8 +193,12 @@ namespace JobPortal.Services.Implement.Recruiter
                 var pdfCanvas = new PdfCanvas(page);
                 var canvas = new Canvas(pdfCanvas, pageSize);
 
+                var docPart = string.IsNullOrWhiteSpace(documentLabel)
+                    ? string.Empty
+                    : $"Document: {SafeLabel(documentLabel)} | ";
+
                 var footer =
-                    $"Downloaded from JOB PORTAL | Downloaded by: {SafeLabel(downloadedByLabel)} | " +
+                    $"{docPart}Downloaded from JOB PORTAL | Downloaded by: {SafeLabel(downloadedByLabel)} | " +
                     $"Ref: {referenceId.ToString()[..8].ToUpper()} | " +
                     $"{downloadedAt:dd-MMM-yyyy HH:mm} UTC";
 
@@ -173,7 +241,7 @@ namespace JobPortal.Services.Implement.Recruiter
         /// iText can't read as an image (e.g. a ZIP), so the caller's existing
         /// fallback still applies.
         /// </summary>
-        private static byte[] ImageToPdf(byte[] imageBytes)
+        private static byte[] ImageToPdf(byte[] imageBytes, string? title = null)
         {
             var imageData = iText.IO.Image.ImageDataFactory.Create(imageBytes);
 
@@ -184,10 +252,20 @@ namespace JobPortal.Services.Implement.Recruiter
             {
                 doc.SetMargins(20, 20, 40, 20);
 
+                var titleHeight = 0f;
+                if (!string.IsNullOrWhiteSpace(title))
+                {
+                    doc.Add(new Paragraph(SafeLabel(title))
+                        .SetFont(PdfFontFactory.CreateFont(StandardFonts.HELVETICA_BOLD))
+                        .SetFontSize(14)
+                        .SetMarginBottom(8));
+                    titleHeight = 30f;
+                }
+
                 var image = new iText.Layout.Element.Image(imageData);
                 image.ScaleToFit(
                     PageSize.A4.GetWidth() - 40,
-                    PageSize.A4.GetHeight() - 70);
+                    PageSize.A4.GetHeight() - 70 - titleHeight);
                 image.SetHorizontalAlignment(HorizontalAlignment.CENTER);
 
                 doc.Add(image);
