@@ -1313,7 +1313,8 @@ namespace JobPortal.Services.Implement.Recruiter
 
                     if (rpslMaster != null)
                     {
-                        verification.RpslRequired = rpslMaster.IsMandatory;
+                        // RPSL is optional: it never blocks or is flagged as required.
+                        verification.RpslRequired = false;
 
                         var rpslDocs = await _context.EmployerVerificationDocuments
                             .AsNoTracking()

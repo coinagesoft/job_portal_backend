@@ -63,6 +63,36 @@ namespace JobPortal.Domain.Common
             return CodeForName(name);
         }
 
+
+        /// <summary>True when the document is POE, RPSL or Registration Certificate.</summary>
+        public static bool IsLicence(string? code, string? name) =>
+            Resolve(code, name) != null;
+
+        /// <summary>
+        /// Whether a document applies to a recruiter of the given type.
+        ///   RPSL                  -> Offshore only
+        ///   POE                   -> Onshore and company outside India only
+        ///   Registration Cert.    -> everyone
+        /// Any other document is always applicable.
+        /// These three documents are never mandatory.
+        /// </summary>
+        public static bool IsApplicable(
+            string? code, string? name, string? locationType, string? country)
+        {
+            var resolved = Resolve(code, name);
+            if (resolved == null || resolved == Registration) return true;
+
+            var offshore = string.Equals(
+                locationType?.Trim(), "Offshore", StringComparison.OrdinalIgnoreCase);
+
+            if (resolved == Rpsl) return offshore;
+
+            // POE
+            var isIndia = string.IsNullOrWhiteSpace(country) ||
+                          string.Equals(country.Trim(), "India", StringComparison.OrdinalIgnoreCase);
+            return !offshore && !isIndia;
+        }
+
         /// <summary>
         /// GST and Registration Certificate are permanent: they never lapse,
         /// so any ExpiryDate read from the file (e.g. by Gemini) is ignored.

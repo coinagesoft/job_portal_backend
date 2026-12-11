@@ -2,7 +2,7 @@ using JobPortal.Application.DTOs.Recruiter.CompanyDocuments;
 using JobPortal.Domain.Entities;
 using JobPortal.Domain.Enums.RecruiterEnums;
 using JobPortal.Infrastructure.Persistence;
-using JobPortal.Services.IImplement.IRecruiter; 
+using JobPortal.Services.IImplement.IRecruiter;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using System;
@@ -473,7 +473,8 @@ namespace JobPortal.Services.Implement.Recruiter
 
 
                 // Use IsMandatory instead of IsMasterDocument
-                IsMandatory = x.DocumentType?.IsMandatory ?? false
+                IsMandatory = (x.DocumentType?.IsMandatory ?? false) &&
+                    !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(x.DocumentType?.Code, x.DocumentType?.DocumentName)
             }).ToList();
         }
 
@@ -546,7 +547,8 @@ namespace JobPortal.Services.Implement.Recruiter
                     doc.Remarks,
 
                 IsMandatory =
-                    doc.DocumentType?.IsMandatory ?? false
+                    (doc.DocumentType?.IsMandatory ?? false) &&
+                    !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(doc.DocumentType?.Code, doc.DocumentType?.DocumentName)
             };
         }
 

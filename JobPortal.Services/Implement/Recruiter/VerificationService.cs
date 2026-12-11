@@ -5,6 +5,7 @@ using JobPortal.Services.IImplement.IRecruiter;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using JobPortal.Domain.Entities;
+using JobPortal.Domain.Common;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -42,11 +43,13 @@ namespace JobPortal.Services.Implement.Recruiter
             // CHECK EMPLOYER
             // ===========================================================
 
-            var employerExists = await _context.EmployerProfiles
+            var employerInfo = await _context.EmployerProfiles
                 .AsNoTracking()
-                .AnyAsync(x => x.EmployerId == employerId);
+                .Where(x => x.EmployerId == employerId)
+                .Select(x => new { x.CompanyLocationType, x.Country })
+                .FirstOrDefaultAsync();
 
-            if (!employerExists)
+            if (employerInfo == null)
                 return null;
 
 
@@ -109,6 +112,18 @@ namespace JobPortal.Services.Implement.Recruiter
 
             foreach (var master in masters)
             {
+                // POE / RPSL / Registration Certificate: shown only to the
+                // recruiter type they apply to, and never mandatory.
+                var isLicence = LicenceDocumentCodes.IsLicence(
+                    master.Code, master.DocumentName);
+
+                if (!LicenceDocumentCodes.IsApplicable(
+                        master.Code, master.DocumentName,
+                        employerInfo.CompanyLocationType, employerInfo.Country))
+                    continue;
+
+                var isMandatory = master.IsMandatory && !isLicence;
+
                 var uploaded = uploadedDocuments
                     .Where(x =>
                         x.DocumentTypeId.HasValue &&
@@ -122,7 +137,7 @@ namespace JobPortal.Services.Implement.Recruiter
                 // MANDATORY
                 // =======================================================
 
-                if (master.IsMandatory)
+                if (isMandatory)
                 {
                     var status = uploaded == null
                         ? "Not Uploaded"
@@ -212,7 +227,9 @@ namespace JobPortal.Services.Implement.Recruiter
 
                 else
                 {
-                    if (uploaded == null)
+                    // Licence documents are listed even before upload so the
+                    // recruiter sees an "Upload" prompt (optional, not required).
+                    if (uploaded == null && !isLicence)
                         continue;
 
 
@@ -221,14 +238,14 @@ namespace JobPortal.Services.Implement.Recruiter
                         {
                             // IDs
                             DocumentId =
-                                uploaded.DocumentId,
+                                uploaded?.DocumentId,
 
                             DocumentTypeId =
-                                uploaded.DocumentTypeId
+                                uploaded?.DocumentTypeId
                                 ?? master.DocumentTypeId,
 
                             RequestId =
-                                uploaded.RequestId,
+                                uploaded?.RequestId,
 
                             // DOCUMENT INFORMATION
                             DocumentName =
@@ -245,7 +262,7 @@ namespace JobPortal.Services.Implement.Recruiter
 
                             // VERIFICATION
                             Status =
-                                uploaded.Status.ToString(),
+                                uploaded?.Status.ToString() ?? "Not Uploaded",
 
                             // OTHER EXISTING DATA
                             Message =
@@ -254,10 +271,10 @@ namespace JobPortal.Services.Implement.Recruiter
                             Reason = GetDocumentReason(uploaded),
 
                             FileUrl =
-                                uploaded.FileUrl,
+                                uploaded?.FileUrl,
 
                             UploadedAt =
-                                uploaded.UploadedAt
+                                uploaded?.UploadedAt
                         });
                 }
             }
@@ -564,6 +581,16 @@ namespace JobPortal.Services.Implement.Recruiter
                     {
                         throw new Exception(
                             "Invalid document type.");
+                    }
+
+                    // RPSL only for offshore, POE only for onshore outside
+                    // India. Registration Certificate is open to everyone.
+                    if (!LicenceDocumentCodes.IsApplicable(
+                            master.Code, master.DocumentName,
+                            employer.CompanyLocationType, employer.Country))
+                    {
+                        throw new Exception(
+                            $"{master.DocumentName} does not apply to your company type.");
                     }
 
 
@@ -1328,23 +1355,50 @@ namespace JobPortal.Services.Implement.Recruiter
             }
         }
 
-        public async Task<List<DocumentViewResponseDto>> GetDocumentTypesAsync()
+        public async Task<List<DocumentViewResponseDto>> GetDocumentTypesAsync(
+            Guid? employerId = null)
         {
-            return await _context.VerificationDocumentMasters
+            string? locationType = null;
+            string? country = null;
+
+            if (employerId.HasValue)
+            {
+                var emp = await _context.EmployerProfiles
+                    .AsNoTracking()
+                    .Where(x => x.EmployerId == employerId.Value)
+                    .Select(x => new { x.CompanyLocationType, x.Country })
+                    .FirstOrDefaultAsync();
+
+                locationType = emp?.CompanyLocationType;
+                country = emp?.Country;
+            }
+
+            var masters = await _context.VerificationDocumentMasters
                 .AsNoTracking()
                 .Where(x => x.IsActive)
                 .OrderBy(x => x.DisplayOrder)
-                .Select(x => new DocumentViewResponseDto
-                {
-                    DocumentTypeId = x.DocumentTypeId,
-                    Code = x.Code,
-                    DocumentName = x.DocumentName,
-                    Category = x.IsMandatory
-                        ? "Mandatory"
-                        : "Optional",
-                    IsMandatory = x.IsMandatory
-                })
                 .ToListAsync();
+
+            return masters
+                .Where(x => !employerId.HasValue ||
+                            LicenceDocumentCodes.IsApplicable(
+                                x.Code, x.DocumentName, locationType, country))
+                .Select(x =>
+                {
+                    // POE / RPSL / Registration Certificate are never mandatory.
+                    var mandatory = x.IsMandatory &&
+                        !LicenceDocumentCodes.IsLicence(x.Code, x.DocumentName);
+
+                    return new DocumentViewResponseDto
+                    {
+                        DocumentTypeId = x.DocumentTypeId,
+                        Code = x.Code,
+                        DocumentName = x.DocumentName,
+                        Category = mandatory ? "Mandatory" : "Optional",
+                        IsMandatory = mandatory
+                    };
+                })
+                .ToList();
         }
 
         string? GetDocumentReason(EmployerVerificationDocument? document)

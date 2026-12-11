@@ -1785,13 +1785,17 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
 
                 Message = "Document types loaded successfully.",
 
+                // POE / RPSL / Registration Certificate are never mandatory:
+                // they always go to the optional list.
                 MandatoryDocuments = documents
-                    .Where(x => x.IsMandatory)
+                    .Where(x => x.IsMandatory &&
+                        !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(x.Code, x.DocumentName))
                     .Select(Map)
                     .ToList(),
 
                 OptionalDocuments = documents
-                    .Where(x => !x.IsMandatory)
+                    .Where(x => !x.IsMandatory ||
+                        JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(x.Code, x.DocumentName))
                     .Select(Map)
                     .ToList()
             };
@@ -4165,7 +4169,8 @@ public class RecruiterRegistrationService : IRecruiterRegistrationService
             DocumentTypeId = doc.DocumentTypeId,
             DocumentName = doc.DocumentName,
             Category = doc.Category,
-            IsMandatory = doc.IsMandatory,
+            IsMandatory = doc.IsMandatory &&
+                !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(doc.Code, doc.DocumentName),
             AllowMultipleUploads = doc.AllowMultipleUploads,
             AllowCustomDocument = doc.AllowCustomDocument,
             RequiresVerification = doc.RequiresVerification,

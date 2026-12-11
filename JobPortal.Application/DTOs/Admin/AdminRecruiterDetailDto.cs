@@ -69,6 +69,10 @@ namespace JobPortal.Application.DTOs.Admin
         // asked regardless of NatureOfCompany. When true, POE License
         // and RPSL License are expected in the Documents list below.
         public bool? PlacesCandidatesInternationally { get; set; }
+
+        // "Onshore" | "Offshore" — lets Admin see which licence applies
+        // (RPSL for Offshore, POE for Onshore outside India).
+        public string? CompanyLocationType { get; set; }
     }
 
     public class RecruiterMembershipDto

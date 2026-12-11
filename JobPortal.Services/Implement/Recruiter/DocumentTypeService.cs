@@ -49,7 +49,8 @@ namespace JobPortal.Services.Implement.Recruiter
                     DocumentTypeId = t.DocumentTypeId,
                     DocumentName = t.DocumentName,
                     Category = t.Category,
-                    IsMandatory = t.IsMandatory,
+                    IsMandatory = t.IsMandatory &&
+                        !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(t.Code, t.DocumentName),
                     RequiresVerification = t.RequiresVerification,
                     AllowMultipleUploads = t.AllowMultipleUploads,
                     DisplayOrder = t.DisplayOrder,

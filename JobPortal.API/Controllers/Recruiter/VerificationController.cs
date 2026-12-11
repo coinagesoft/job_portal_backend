@@ -143,9 +143,11 @@ namespace JobPortal.API.Controllers.Recruiter
         /// View uploaded document
         /// </summary>
         [HttpGet("document-types")]
-        public async Task<IActionResult> GetDocumentTypes()
+        public async Task<IActionResult> GetDocumentTypes([FromQuery] Guid? employerId = null)
         {
-            var result = await _verificationService.GetDocumentTypesAsync();
+            // employerId (optional) filters out documents that do not apply
+            // to this recruiter: RPSL is offshore-only, POE is onshore-abroad-only.
+            var result = await _verificationService.GetDocumentTypesAsync(employerId);
 
             return Ok(new
             {

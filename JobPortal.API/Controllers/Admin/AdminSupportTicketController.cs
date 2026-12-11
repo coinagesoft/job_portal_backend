@@ -83,8 +83,7 @@ namespace JobPortal.API.Controllers.Admin
         /// Admin's ONLY action on a ticket — send a chat reply. There is
         /// intentionally no resolve/status endpoint on this controller:
         /// resolution belongs to the candidate/recruiter (their own
-        /// "Resolve" action) or to the 48-hour auto-resolve background job
-        /// (see SupportTicketAutoResolveService).
+        /// "Resolve" action). Tickets are never auto-resolved.
         /// </summary>
         // POST /api/admin/support-tickets/{ticketId}/reply
         // [SkipAuditLog]: this writes its own richer AuditLog entry

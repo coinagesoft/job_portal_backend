@@ -1333,8 +1333,8 @@ public class PublicCompanyService : IPublicCompanyService
     // LICENCE RULES (company details page)
     //
     //   Onshore + company country outside India -> POE Licence
-    //   Offshore                                -> RPSL Licence OR
-    //                                              Registration Certificate
+    //   Offshore                                -> RPSL Licence only
+    //   Every company                           -> Registration Certificate (optional)
     //   Onshore + India                         -> no licence required
     //==========================================================
 
@@ -1452,34 +1452,34 @@ public class PublicCompanyService : IPublicCompanyService
                 break;
 
             case RuleOffshore:
-                var rpsl = StatusFor(docs, "RPSL_LICENSE", today);
-                var reg = StatusFor(docs, "REGISTRATION_CERTIFICATE", today);
-
-                // Either document satisfies the requirement; RPSL wins when
-                // both are verified.
-                var status =
-                    rpsl == "Verified" || reg == "Verified" ? "Verified"
-                    : rpsl == "Pending" || reg == "Pending" ? "Pending"
-                    : rpsl == "Rejected" || reg == "Rejected" ? "Rejected"
-                    : "Not Available";
-
+                // Offshore companies show RPSL only (never POE). The
+                // Registration Certificate is a separate, optional item
+                // added below for every company.
                 result.Add(new CompanyLicenceDto
                 {
-                    Code = "RPSL_OR_REGISTRATION",
-                    Label = "RPSL Licence / Registration Certificate",
-                    Status = status,
-                    VerifiedWith =
-                        rpsl == "Verified" ? "RPSL Licence"
-                        : reg == "Verified" ? "Registration Certificate"
-                        : null
+                    Code = "RPSL",
+                    Label = "RPSL Licence",
+                    Status = StatusFor(docs, "RPSL_LICENSE", today),
+                    VerifiedWith = IsLicenceApproved(docs, "RPSL_LICENSE", today) ? "RPSL Licence" : null
                 });
                 break;
 
             default:
                 // Onshore in India: no licence applies, so nothing is shown
-                // (POE / RPSL / Registration Certificate are not applicable).
+                // (POE / RPSL are not applicable).
                 break;
         }
+
+        // Registration Certificate applies to every company (onshore,
+        // offshore, inside or outside India). It is optional: until the
+        // admin verifies it, candidates simply see it as not verified.
+        result.Add(new CompanyLicenceDto
+        {
+            Code = "REGISTRATION",
+            Label = "Registration Certificate",
+            Status = StatusFor(docs, "REGISTRATION_CERTIFICATE", today),
+            VerifiedWith = IsLicenceApproved(docs, "REGISTRATION_CERTIFICATE", today) ? "Registration Certificate" : null
+        });
 
         return result;
     }
@@ -1738,9 +1738,7 @@ public class PublicCompanyService : IPublicCompanyService
                         : (bool?)null,
 
                 HasRegistrationCertificate =
-                    licenceRule == RuleOffshore
-                        ? IsLicenceApproved(licenceDocuments, "REGISTRATION_CERTIFICATE", DateOnly.FromDateTime(DateTime.UtcNow))
-                        : (bool?)null,
+                    IsLicenceApproved(licenceDocuments, "REGISTRATION_CERTIFICATE", DateOnly.FromDateTime(DateTime.UtcNow)),
 
                 CompanyLocationType = company.CompanyLocationType,
 

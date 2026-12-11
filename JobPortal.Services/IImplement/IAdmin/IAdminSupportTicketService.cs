@@ -5,9 +5,8 @@ namespace JobPortal.Services.IImplement.IAdmin
     // Admin side of Help & Support. By design this interface has NO
     // resolve/status endpoint — admins can only read tickets and reply
     // in the chat. Tickets close either because the ticket owner
-    // (candidate/recruiter) marks them resolved from their own panel,
-    // or automatically after 48 hours of inactivity
-    // (see SupportTicketAutoResolveService).
+    // (candidate/recruiter) marks them resolved from their own panel.
+    // There is no automatic resolution.
     public interface IAdminSupportTicketService
     {
         Task<AdminSupportTicketListResponseDto> GetTicketsAsync(

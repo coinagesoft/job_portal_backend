@@ -216,7 +216,6 @@ builder.Services.AddHttpClient<IGeminiDocumentParserService, GeminiDocumentParse
 
 
 builder.Services.AddHostedService<AccountCleanupService>();
-builder.Services.AddHostedService<SupportTicketAutoResolveService>();
 // ── Firebase ─────────────────────────────────────────────────
 // Path defaults to the existing "firebase-adminsdk.json"; override with
 // Firebase:CredentialsPath (appsettings / env var Firebase__CredentialsPath).

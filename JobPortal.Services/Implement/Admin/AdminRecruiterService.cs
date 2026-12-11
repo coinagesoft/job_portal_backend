@@ -967,7 +967,9 @@ namespace JobPortal.Services.Implement.Admin
                     NatureOfCompany = employer.NatureOfCompany,
 
                     PlacesCandidatesInternationally =
-                        employer.PlacesCandidatesInternationally
+                        employer.PlacesCandidatesInternationally,
+
+                    CompanyLocationType = employer.CompanyLocationType
                 },
 
                 Membership = membershipDto,
@@ -1053,6 +1055,7 @@ namespace JobPortal.Services.Implement.Admin
                 .Select(d => new
                 {
                     d.DocumentTypeId,
+                    d.Code,
                     d.DocumentName,
                     d.Category,
                     d.IsMandatory,
@@ -1069,7 +1072,8 @@ namespace JobPortal.Services.Implement.Admin
 
             var mandatoryDocumentTypes =
                 masterDocumentTypes
-                    .Where(d => d.IsMandatory)
+                    .Where(d => d.IsMandatory &&
+                        !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(d.Code, d.DocumentName))
                     .ToList();
 
             var mandatoryDocumentTypeIds =
@@ -1531,7 +1535,8 @@ namespace JobPortal.Services.Implement.Admin
                         else if (d.DocumentType != null)
                         {
                             documentCategory =
-                                d.DocumentType.IsMandatory
+                                (d.DocumentType.IsMandatory &&
+                                 !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(d.DocumentType.Code, d.DocumentType.DocumentName))
                                     ? "Mandatory"
                                     : "Optional";
                         }
@@ -1667,8 +1672,8 @@ namespace JobPortal.Services.Implement.Admin
                                 ?? d.RequestId.HasValue,
 
                             IsMandatory =
-                                d.DocumentType?.IsMandatory
-                                ?? false
+                                (d.DocumentType?.IsMandatory ?? false) &&
+                                !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(d.DocumentType?.Code, d.DocumentType?.DocumentName)
                         };
                     })
                     .ToList();
@@ -2428,7 +2433,7 @@ namespace JobPortal.Services.Implement.Admin
                     documentCategory =
                         "RequestedAdditional";
                 }
-                else if (master.IsMandatory)
+                else if (master.IsMandatory && !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(master.Code, master.DocumentName))
                 {
                     documentCategory =
                         "Mandatory";
@@ -3027,7 +3032,7 @@ namespace JobPortal.Services.Implement.Admin
         //            documentCategory =
         //                "RequestedAdditional";
         //        }
-        //        else if (master.IsMandatory)
+        //        else if (master.IsMandatory && !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(master.Code, master.DocumentName))
         //        {
         //            documentCategory =
         //                "Mandatory";
@@ -3656,7 +3661,7 @@ namespace JobPortal.Services.Implement.Admin
                     documentCategory =
                         "RequestedAdditional";
                 }
-                else if (master.IsMandatory)
+                else if (master.IsMandatory && !JobPortal.Domain.Common.LicenceDocumentCodes.IsLicence(master.Code, master.DocumentName))
                 {
                     documentCategory =
                         "Mandatory";

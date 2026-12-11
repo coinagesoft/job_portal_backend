@@ -26,6 +26,6 @@ namespace JobPortal.Services.IImplement.IRecruiter
             Guid documentId,
             IFormFile file);
 
-        Task<List<DocumentViewResponseDto>> GetDocumentTypesAsync();
+        Task<List<DocumentViewResponseDto>> GetDocumentTypesAsync(Guid? employerId = null);
     }
 }
