@@ -198,7 +198,7 @@ namespace JobPortal.Services.Implement.Recruiter
                     : $"Document: {SafeLabel(documentLabel)} | ";
 
                 var footer =
-                    $"{docPart}Downloaded from JOB PORTAL | Downloaded by: {SafeLabel(downloadedByLabel)} | " +
+                    $"{docPart}Downloaded from Vanshay Jobbox | Downloaded by: {SafeLabel(downloadedByLabel)} | " +
                     $"Ref: {referenceId.ToString()[..8].ToUpper()} | " +
                     $"{downloadedAt:dd-MMM-yyyy HH:mm} UTC";
 

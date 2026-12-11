@@ -608,10 +608,13 @@ namespace JobPortal.Services.Implement.Recruiter
                         ? candidate.User.CountryCode
                         : null,
 
+                // Recruiters see the ORIGINAL uploaded CV; the portal-generated
+                // one is only a fallback when nothing was ever uploaded.
                 CvUrl =
                    unlocked
-                        ? candidate.GeneratedCvFileUrl
-                        ?? latestCv?.CvFileUrl
+                        ? await GetOriginalUploadedCvUrlAsync(candidateId)
+                          ?? candidate.GeneratedCvFileUrl
+                          ?? latestCv?.CvFileUrl
                         : null
             };
         }
@@ -682,11 +685,9 @@ namespace JobPortal.Services.Implement.Recruiter
 
                 CvId = cv.CvId,
 
-                // Recruiters get the Portal (generated) CV, not the original upload.
-                CvUrl = await _context.CandidateProfiles
-                            .Where(p => p.CandidateId == request.CandidateId)
-                            .Select(p => p.GeneratedCvFileUrl)
-                            .FirstOrDefaultAsync()
+                // Recruiters get the ORIGINAL uploaded CV. The portal-generated
+                // CV is used only if the candidate never uploaded one.
+                CvUrl = await GetOriginalUploadedCvUrlAsync(request.CandidateId)
                         ?? cv.CvFileUrl
                         ?? string.Empty,
 
@@ -1481,24 +1482,28 @@ namespace JobPortal.Services.Implement.Recruiter
                     Message = "Profile is locked. Unlock this candidate to download their CV."
                 };
 
-            // 2. Recruiters always receive the PORTAL (generated) CV, never the
-            //    resume the candidate originally uploaded. The Portal CV is
-            //    rebuilt from the candidate's profile whenever it changes, so
-            //    it is the cleaned-up, portal-verified version.
-            //    If none exists yet, it is generated on the spot.
+            // 2. Recruiters receive the ORIGINAL CV the candidate uploaded.
+            //    The portal-generated CV is used only as a last resort when
+            //    the candidate has never uploaded a resume.
             var candidateProfile = await _context.CandidateProfiles
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.CandidateId == candidateId);
 
-            string? cvFileUrl = candidateProfile?.GeneratedCvFileUrl;
-            bool isGeneratedCv = true;
+            string? cvFileUrl = await GetOriginalUploadedCvUrlAsync(candidateId);
+            bool isGeneratedCv = false;
 
             if (string.IsNullOrWhiteSpace(cvFileUrl) && candidateProfile != null)
             {
-                var generated = await _cvGeneration.GenerateCvAsync(candidateId);
+                isGeneratedCv = true;
+                cvFileUrl = candidateProfile.GeneratedCvFileUrl;
 
-                if (generated.Success && !string.IsNullOrWhiteSpace(generated.GeneratedCvUrl))
-                    cvFileUrl = generated.GeneratedCvUrl;
+                if (string.IsNullOrWhiteSpace(cvFileUrl))
+                {
+                    var generated = await _cvGeneration.GenerateCvAsync(candidateId);
+
+                    if (generated.Success && !string.IsNullOrWhiteSpace(generated.GeneratedCvUrl))
+                        cvFileUrl = generated.GeneratedCvUrl;
+                }
             }
 
             if (string.IsNullOrWhiteSpace(cvFileUrl))
@@ -1551,6 +1556,17 @@ namespace JobPortal.Services.Implement.Recruiter
                     "CV file unreadable for candidate {CandidateId} (source: {Source}); regenerating a Portal CV from profile data.",
                     candidateId,
                     isGeneratedCv ? "previously generated" : "uploaded resume");
+
+                // The candidate's ORIGINAL upload could not be read: do not
+                // silently swap in the portal-generated CV.
+                if (!isGeneratedCv)
+                {
+                    return new WatermarkedCvResult
+                    {
+                        Success = false,
+                        Message = "This candidate's uploaded CV could not be read. Please ask them to re-upload their resume."
+                    };
+                }
 
                 var regenerated = await _cvGeneration.GenerateCvAsync(candidateId);
 
@@ -1625,6 +1641,32 @@ namespace JobPortal.Services.Implement.Recruiter
                         : d.DocumentType.Replace('_', ' ').Replace('-', ' ').Trim(),
                     FileUrl: d.FileUrl))
                 .ToList();
+        }
+
+        // ────────────────────────────────────────────────────────────
+        // The resume the candidate actually uploaded. GetLatestCandidateCvAsync
+        // may have stored the portal-generated CV as a CandidateCv row (for
+        // candidates with no upload), so any row whose URL equals the
+        // profile's GeneratedCvFileUrl is excluded here.
+        // Returns null when the candidate never uploaded a resume.
+        // ────────────────────────────────────────────────────────────
+        private async Task<string?> GetOriginalUploadedCvUrlAsync(Guid candidateId)
+        {
+            var generatedUrl = await _context.CandidateProfiles
+                .AsNoTracking()
+                .Where(p => p.CandidateId == candidateId)
+                .Select(p => p.GeneratedCvFileUrl)
+                .FirstOrDefaultAsync();
+
+            return await _context.CandidateCvs
+                .AsNoTracking()
+                .Where(c => c.CandidateId == candidateId
+                            && c.CvFileUrl != null
+                            && c.CvFileUrl != ""
+                            && c.CvFileUrl != generatedUrl)
+                .OrderByDescending(c => c.GeneratedAt)
+                .Select(c => c.CvFileUrl)
+                .FirstOrDefaultAsync();
         }
 
         private async Task<bool> HasCandidateAccessAsync(Guid employerId, Guid candidateId)
