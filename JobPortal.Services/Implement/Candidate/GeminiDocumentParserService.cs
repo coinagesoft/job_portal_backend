@@ -64,10 +64,23 @@ The uploaded file can be:
 - ITI Certificate
 - 10th Marksheet
 - 12th Marksheet
+- Diploma / Graduation / Post Graduation marksheet or certificate
 - Any Government Document
 
 Tasks:
 1. Detect document type.
+   For EDUCATION documents, "documentType" MUST be exactly one of these values
+   (pick the level from the board / university / institute on the document):
+     "10th Marksheet", "10th Certificate",
+     "12th Marksheet", "12th Certificate",
+     "ITI Certificate", "Diploma Certificate", "Diploma Marksheet",
+     "Graduation Marksheet", "Graduation Certificate",
+     "Post Graduation Marksheet", "Post Graduation Certificate".
+   Use "Marksheet" for a statement of marks and "Certificate" for a passing /
+   degree / trade certificate. SSC, SSLC, Matric and Class X mean 10th;
+   HSC, Intermediate, PUC and Class XII mean 12th; a bachelor's degree (B.A.,
+   B.Sc., B.Com., B.E., B.Tech, ...) means Graduation; a master's degree means
+   Post Graduation. For all other documents keep using the plain document name.
 2. Extract every visible field.
 3. Always include a "name" key inside "fields" containing the full name of the
    person the document was issued to (the holder / candidate / student), exactly

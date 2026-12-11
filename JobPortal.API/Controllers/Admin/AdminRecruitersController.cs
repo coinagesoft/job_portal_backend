@@ -277,7 +277,11 @@ namespace JobPortal.API.Controllers.Admin
                                 "Resubmission",
                                 StringComparison.OrdinalIgnoreCase)
                                 ? "Document resubmission requested successfully."
-                                : "Recruiter document status updated successfully.";
+                                : request.Status.Equals(
+                                    "Pending",
+                                    StringComparison.OrdinalIgnoreCase)
+                                    ? "Document verification undone. The document is back in the review queue."
+                                    : "Recruiter document status updated successfully.";
 
                 return Ok(new
                 {

@@ -8,6 +8,9 @@ using JobPortal.Domain.Enums.RecruiterEnums;
 using JobPortal.Infrastructure.Extensions;
 using JobPortal.Infrastructure.Persistence;
 using JobPortal.Services.IImplement.IAdmin;
+using JobPortal.Services.IImplement.IRecruiter;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.EntityFrameworkCore;
 using System.Globalization;
 using System.IO;
@@ -19,10 +22,87 @@ namespace JobPortal.Services.Implement.Admin
     public class AdminRecruiterService : IAdminRecruiterService
     {
         private readonly AppDbContext _db;
+        private readonly IEmailService _emailService;
+        private readonly IConfiguration _configuration;
+        private readonly ILogger<AdminRecruiterService> _logger;
 
-        public AdminRecruiterService(AppDbContext db)
+        public AdminRecruiterService(
+            AppDbContext db,
+            IEmailService emailService,
+            IConfiguration configuration,
+            ILogger<AdminRecruiterService> logger)
         {
             _db = db;
+            _emailService = emailService;
+            _configuration = configuration;
+            _logger = logger;
+        }
+
+        // ------------------------------------------------------------
+        // DOCUMENT STATUS E-MAIL
+        // ------------------------------------------------------------
+        // Sent to the recruiter after an admin verifies / rejects /
+        // requests resubmission of a document. Runs AFTER the status
+        // change is committed and never throws: a mail failure must not
+        // undo or fail the admin's action (it is logged instead).
+        private async Task SendDocumentStatusEmailAsync(
+            EmployerVerificationDocument document,
+            VerificationDocumentStatus status,
+            string documentName,
+            string? reason)
+        {
+            try
+            {
+                if (!DocumentStatusEmailTemplate.IsEmailStatus(status))
+                    return;
+
+                var employer = document.Employer;
+                if (employer == null)
+                    return;
+
+                // Login e-mail first, public contact e-mail as fallback.
+                var toEmail = await _db.Users
+                    .AsNoTracking()
+                    .Where(u => u.UserId == employer.UserId)
+                    .Select(u => u.Email)
+                    .FirstOrDefaultAsync();
+
+                if (string.IsNullOrWhiteSpace(toEmail))
+                    toEmail = employer.ContactEmailPublic;
+
+                if (string.IsNullOrWhiteSpace(toEmail))
+                {
+                    _logger.LogWarning(
+                        "Document status e-mail skipped: no e-mail for EmployerId {EmployerId}.",
+                        employer.EmployerId);
+                    return;
+                }
+
+                var baseUrl =
+                    _configuration["Frontend:BaseUrl"]?.TrimEnd('/')
+                    ?? "http://localhost:3000";
+
+                var (subject, html) = DocumentStatusEmailTemplate.Build(
+                    status,
+                    employer.ContactPersonName,
+                    employer.CompanyDisplayName,
+                    documentName,
+                    reason,
+                    $"{baseUrl}/employeer/verification");
+
+                await _emailService.SendEmailAsync(toEmail, subject, html);
+
+                _logger.LogInformation(
+                    "Document status e-mail ({Status}) sent. DocumentId {DocumentId}.",
+                    status, document.DocumentId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to send document status e-mail. DocumentId {DocumentId}, Status {Status}.",
+                    document.DocumentId, status);
+            }
         }
 
 
@@ -1853,6 +1933,20 @@ namespace JobPortal.Services.Implement.Admin
             }
 
             // --------------------------------------------------
+            // UNDO GUARD
+            // --------------------------------------------------
+            // Setting a document back to Pending is the "undo
+            // verification" action. It is only valid for a document
+            // that is currently Approved.
+
+            if (newStatus == VerificationDocumentStatus.Pending &&
+                document.Status != VerificationDocumentStatus.Approved)
+            {
+                throw new ArgumentException(
+                    "Only a verified document can be undone.");
+            }
+
+            // --------------------------------------------------
             // GET ADMIN
             // --------------------------------------------------
             //
@@ -1920,6 +2014,12 @@ namespace JobPortal.Services.Implement.Admin
                 {
                     document.VerifiedBy = admin.AdminId;
                     document.VerifiedAt = DateTime.UtcNow;
+                }
+                else if (newStatus == VerificationDocumentStatus.Pending)
+                {
+                    // Undo: document goes back to the review queue.
+                    document.VerifiedBy = null;
+                    document.VerifiedAt = null;
                 }
 
                 // --------------------------------------------------
@@ -2105,6 +2205,27 @@ namespace JobPortal.Services.Implement.Admin
                 }
 
                 // ==================================================
+                // UNDO VERIFICATION (back to Pending)
+                // ==================================================
+                //
+                // The badge must stop counting as Approved, otherwise
+                // the recruiter keeps the verified badge while the
+                // document is back in the review queue.
+                //
+                else if (newStatus ==
+                         VerificationDocumentStatus.Pending)
+                {
+                    if (badge != null)
+                    {
+                        badge.BadgeStatus = BadgeStatus.Pending;
+
+                        badge.RevocationReason = null;
+
+                        badge.RevokedAt = null;
+                    }
+                }
+
+                // ==================================================
                 // AUDIT ACTION
                 // ==================================================
 
@@ -2119,6 +2240,9 @@ namespace JobPortal.Services.Implement.Admin
                     VerificationDocumentStatus.Resubmission
                         => "Request Document Resubmission",
 
+                    VerificationDocumentStatus.Pending
+                        => "Undo Document Verification",
+
                     _ => "Update Document Status"
                 };
 
@@ -2132,7 +2256,10 @@ namespace JobPortal.Services.Implement.Admin
                         : newStatus ==
                           VerificationDocumentStatus.Resubmission
                             ? AuditSeverity.Warning
-                            : AuditSeverity.Info;
+                            : newStatus ==
+                              VerificationDocumentStatus.Pending
+                                ? AuditSeverity.Warning
+                                : AuditSeverity.Info;
 
                 // ==================================================
                 // AUDIT DESCRIPTION
@@ -2153,6 +2280,13 @@ namespace JobPortal.Services.Implement.Admin
                         $"Recruiter verification document resubmission " +
                         $"requested: {documentName}. " +
                         $"Message: {newRemarks}",
+
+                    VerificationDocumentStatus.Pending =>
+                        $"Recruiter verification document verification " +
+                        $"undone (returned to Pending): {documentName}." +
+                        (string.IsNullOrWhiteSpace(newRemarks)
+                            ? string.Empty
+                            : $" Reason: {newRemarks}"),
 
                     _ =>
                         $"Recruiter verification document status updated: " +
@@ -2232,7 +2366,10 @@ namespace JobPortal.Services.Implement.Admin
                                             : newStatus ==
                                               VerificationDocumentStatus.Resubmission
                                                 ? BadgeStatus.Resubmission.ToString()
-                                                : null
+                                                : newStatus ==
+                                                  VerificationDocumentStatus.Pending
+                                                    ? BadgeStatus.Pending.ToString()
+                                                    : null
                             }),
 
                     Description =
@@ -2263,6 +2400,11 @@ namespace JobPortal.Services.Implement.Admin
                 await _db.SaveChangesAsync();
 
                 await transaction.CommitAsync();
+
+                // Notify the recruiter (Approved / Rejected / Resubmission).
+                // Done after commit; failures are logged, never thrown.
+                await SendDocumentStatusEmailAsync(
+                    document, newStatus, documentName, newRemarks);
 
                 return true;
             }
